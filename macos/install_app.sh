@@ -10,6 +10,17 @@ APP="$HOME/Applications/$APP_NAME.app"
 
 echo "Папка программы: $REPO"
 
+# macOS (TCC) не даёт приложениям, запущенным значком, читать «Рабочий стол»,
+# «Документы» и «Загрузки», поэтому программа должна лежать вне этих папок.
+case "$REPO/" in
+  "$HOME/Desktop/"*|"$HOME/Documents/"*|"$HOME/Downloads/"*)
+    echo
+    echo "Программа лежит в защищённой папке macOS ($REPO)."
+    echo "Из значка она там не запустится. Перенесите её в домашнюю папку и повторите:"
+    echo "  mv \"$REPO\" ~/tender-search && rm -rf ~/tender-search/.venv && cd ~/tender-search && bash macos/install_app.sh"
+    exit 1;;
+esac
+
 # 1. Python-окружение и зависимости (включая pywebview для собственного окна)
 if [ ! -x "$REPO/.venv/bin/python" ]; then
   echo "Создаю окружение Python…"
