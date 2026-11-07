@@ -1,0 +1,54 @@
+import zipfile
+from pathlib import Path
+
+from tender_search.analyze import analyze_files, analyze_text, extract_text
+
+FIX = Path(__file__).parent / "fixtures"
+
+
+def _report():
+    return analyze_text((FIX / "doc_sample.txt").read_text(encoding="utf-8"))
+
+
+def test_findings():
+    r = _report()
+    assert r.get("bid_security").value == "2%"
+    assert r.get("contract_security").value == "30%"
+    assert r.get("payment_term").value == "60 кал. дн."
+    assert r.get("delivery_term").value == "3 раб. дн."
+    assert r.get("penalty").value == "0.1%"
+    assert r.get("warranty").value.startswith("12")
+    assert r.get("advance") is None
+
+
+def test_risks_and_keywords():
+    r = _report()
+    msgs = " | ".join(x.message for x in r.risks)
+    assert "30%" in msgs
+    assert "отсрочка оплаты" in msgs.lower()
+    assert "короткий срок" in msgs
+    assert "без эквивалента" in msgs
+    assert "Аванс не найден" in msgs
+    assert r.keywords["МСП"] >= 1
+    assert r.keywords["банковская гарантия"] == 1
+
+
+def test_docx_extraction(tmp_path):
+    xml = ('<?xml version="1.0" encoding="UTF-8"?>'
+           '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+           '<w:p><w:r><w:t>Обеспечение заявки </w:t></w:r><w:r><w:t>5 %</w:t></w:r></w:p>'
+           '<w:p><w:r><w:t>Аванс 30 % от цены договора</w:t></w:r></w:p>'
+           '</w:body></w:document>')
+    path = tmp_path / "doc.docx"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("word/document.xml", xml)
+    assert "Обеспечение заявки 5 %" in extract_text(path)
+    r = analyze_files([path])
+    assert r.get("bid_security").value == "5%"
+    assert r.get("advance").value == "30%"
+
+
+def test_cp1251_text(tmp_path):
+    path = tmp_path / "doc.txt"
+    path.write_bytes("Обеспечение исполнения договора 10 %".encode("cp1251"))
+    assert analyze_files([path]).get("contract_security").value == "10%"
