@@ -18,6 +18,8 @@ from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup, Tag
 
+from .tls import make_session
+
 BASE_URL = "https://zakupki.gov.ru"
 SEARCH_URL = BASE_URL + "/epz/order/extendedsearch/results.html"
 
@@ -119,10 +121,13 @@ def _text(node: Tag | None) -> str:
 
 
 def _date_by_label(card: Tag, *labels: str) -> str:
-    for block in card.select(".data-block > div, .data-block__item, .col-6"):
-        title = _text(block.select_one(".data-block__title"))
-        if any(lbl.lower() in title.lower() for lbl in labels):
-            return _text(block.select_one(".data-block__value"))
+    # Заголовок и значение — соседи: «Размещено»/«Обновлено» лежат в .col-6,
+    # а «Окончание подачи заявок» — прямо в .data-block, без обёртки.
+    for title in card.select(".data-block__title"):
+        if any(lbl.lower() in _text(title).lower() for lbl in labels):
+            value = title.find_next_sibling(class_="data-block__value")
+            if value is not None:
+                return _text(value)
     return ""
 
 
@@ -160,7 +165,7 @@ def parse_results(html: str) -> list[Tender]:
 
 def fetch_page(query: SearchQuery, page: int = 1, session: requests.Session | None = None,
                timeout: float = 30.0) -> str:
-    sess = session or requests.Session()
+    sess = session or make_session()
     resp = sess.get(SEARCH_URL, params=query.to_params(page), headers=DEFAULT_HEADERS, timeout=timeout)
     resp.raise_for_status()
     resp.encoding = resp.encoding or "utf-8"
@@ -173,7 +178,7 @@ def search(query: SearchQuery, max_pages: int = 1, delay: float = 1.5,
 
     ``delay`` — пауза между запросами, чтобы не нагружать ЕИС и не получить блокировку.
     """
-    sess = session or requests.Session()
+    sess = session or make_session()
     seen: set[str] = set()
     for page in range(1, max_pages + 1):
         found = parse_results(fetch_page(query, page, sess))
