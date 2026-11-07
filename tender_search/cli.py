@@ -69,6 +69,18 @@ def cmd_profit(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_web(a: argparse.Namespace) -> int:
+    from . import webapp
+    webapp.serve(a.port, open_browser=not a.no_browser)
+    return 0
+
+
+def cmd_app(a: argparse.Namespace) -> int:
+    from . import webapp
+    webapp.run_app()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tender_search", description="Закупки по 223-ФЗ: поиск, анализ, рентабельность")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -115,6 +127,14 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--money-rate", dest="cost_of_money_pct", type=float, help="стоимость денег, %% годовых")
     pr.add_argument("--json", action="store_true")
     pr.set_defaults(func=cmd_profit)
+
+    w = sub.add_parser("web", help="интерфейс в браузере")
+    w.add_argument("--port", type=int, default=8765)
+    w.add_argument("--no-browser", action="store_true")
+    w.set_defaults(func=cmd_web)
+
+    ap = sub.add_parser("app", help="интерфейс в отдельном окне (нужен pywebview)")
+    ap.set_defaults(func=cmd_app)
     return p
 
 
