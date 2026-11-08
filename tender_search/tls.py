@@ -70,6 +70,11 @@ class _BundleAdapter(HTTPAdapter):
         kwargs["ssl_context"] = self._ctx
         return super().init_poolmanager(*args, **kwargs)
 
+    def proxy_manager_for(self, proxy, **proxy_kwargs):
+        # при HTTPS_PROXY (VPN, корпоративный прокси) нужен тот же контекст
+        proxy_kwargs["ssl_context"] = self._ctx
+        return super().proxy_manager_for(proxy, **proxy_kwargs)
+
 
 def make_session() -> requests.Session:
     """Сессия requests, которая доверяет сертификатам ЕИС (проверка включена)."""

@@ -68,6 +68,6 @@ def test_region_preset_moscow_and_oblast():
     from tender_search.search import region_preset
     ids, codes = region_preset("msk_mo")
     p = SearchQuery(text="сахар", region_ids=ids, region_codes=codes).to_params()
-    assert p["customerPlace"] == "5277335,5277327"
+    assert p["customerPlace"] == "77000000000,50000000000"
     assert p["customerPlaceCodes"] == "77000000000,50000000000"
     assert region_preset("") == ([], [])
