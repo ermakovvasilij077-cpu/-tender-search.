@@ -98,14 +98,25 @@ def test_real_document_snippets():
     assert v["customer"].startswith("Федеральное государственное бюджетное")
     assert v["platform"] == "Росэлторг"
     assert v["bid_deadline"] == "23.11.2026 08:00"
+    assert v["contract_period"].startswith("12 (двенадцать) месяцев")
     assert v["nmc"] == "45 014 758,80 ₽"
     assert v["delivery_place"].startswith("Российская Федерация, Московская область")
     assert v["payment_term"] == "7 раб. дн."
     assert v["delivery_term"] == "1 раб. дн."
-    assert "contract_period" not in v
     assert {c["name"]: c["weight"] for c in r.criteria} == {
         "Цена": 30, "Качество": 20, "Опыт": 20, "Деловая репутация": 10, "Финансовая устойчивость": 20}
-    assert [p.value for p in r.penalties] == ["10 % (п. 5.13)"]
+    assert [p.value for p in r.penalties] == ["10 % (п. 5.13)", "1/300 ключевой ставки ЦБ за каждый день (п. 7.1.2)"]
     assert len(r.items) == 1
     msgs = " | ".join(x.message for x in r.risks)
     assert "Объём не гарантирован" in msgs and "рынку" in msgs
+
+
+def test_explicit_criteria_and_word_dates():
+    r = analyze_text((FIX / "doc_criteria_explicit.txt").read_text(encoding="utf-8"))
+    assert {c["name"]: c["weight"] for c in r.criteria} == {"Цена": 40, "Квалификация": 60}
+    assert r.get("contract_period").value.startswith("«31» декабря 2027")
+
+
+def test_word_date():
+    from tender_search.analyze import _word_date
+    assert _word_date("заявок: «16» ноября 2026 г. 12:00 (МСК)") == "16.11.2026 12:00"

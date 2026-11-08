@@ -237,7 +237,9 @@ RULES: list[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = [
       r"мест\w*\s+(?:поставк\w*|доставк\w*|выполнени\w*\s+работ|оказани\w*\s+услуг)(?:\s+(?:товар\w*|продукци\w*))?"),
      (_REST,)),
     ("contract_period", "Срок действия договора",
-     (r"срок\w*\s+(?:действия|исполнения)\s+договора",), (_REST,)),
+     (r"действует\s+(?:по|до)\s+(?=«?\s*\d)",
+      r"(?:договор\w*[^.]{0,80})?в\s+течение\s+(?=\d+\s*(?:\([^)]*\)\s*)?месяц\w*\s+с\s+(?:даты|момента|дня)\s+(?:его\s+)?заключени)",
+      r"срок\w*\s+(?:действия|исполнения)\s+договора\s*[:—–-]"), (_REST,)),
     ("warranty", "Гарантийный срок", (r"гарантийн\w*\s+срок",),
      (r"(\d{1,3})\s*(?:\([а-яё\s-]*\))?\s*(месяц\w*|мес\.|год\w*|лет)",)),
     ("shelf_life", "Остаточный срок годности", (r"остаточн\w*\s+срок\w*\s+годност",), (_PCT,)),
@@ -249,7 +251,7 @@ _VALID = {
     "customer": lambda v: re.search(r"(?:ООО|АО|ПАО|ГБУ|ФГБУ|МУП|ГУП|ФГУП|учреждени|обществ|компани|предприяти|«)", v, re.I) is not None,
     "delivery_place": lambda v: re.search(r"(?:\d|обл|г\.|город|ул\.|улиц|район|край|респ|округ|аэропорт|поселок|посёлок|склад)", v, re.I) is not None
     and not re.match(r"(?:выполнени|оказани|работ|услуг)", v, re.I),
-    "contract_period": lambda v: re.search(r"\d{2}\.\d{2}\.\d{4}|\bдо\s|\d+\s*(?:\([^)]*\)\s*)?(?:месяц|год|лет|дн|календарн)", v, re.I) is not None,
+    "contract_period": lambda v: re.match(r"\s*(?:до\s+|по\s+)?(?:«?\s*\d{1,2}\s*»?\s*[а-яё]+\s+\d{4}|\d{2}\.\d{2}\.\d{4}|\d+\s*(?:\([^)]*\)\s*)?(?:месяц|год|лет|календарн))", v, re.I) is not None,
 }
 
 PROCEDURES = [
@@ -311,6 +313,19 @@ def _clean_rest(window: str) -> str:
     return v.strip(" ;:,.")[:220]
 
 
+_MONTHS = {m: i for i, m in enumerate(("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
+                                         "сентября", "октября", "ноября", "декабря"), 1)}
+_WORD_DATE = r"«\s*(\d{1,2})\s*»\s*([а-яё]+)\s+(\d{4})(?:[^\d\n|]{0,25}(\d{1,2}[:.]\d{2}))?"
+
+
+def _word_date(line: str) -> str | None:
+    w = re.search(_WORD_DATE, line, re.I)
+    if w and w.group(2).lower() in _MONTHS:
+        return (f"{int(w.group(1)):02d}.{_MONTHS[w.group(2).lower()]:02d}.{w.group(3)}"
+                + (f" {w.group(4).replace('.', ':')}" if w.group(4) else ""))
+    return None
+
+
 def _find_rule(text: str, key: str, label: str, anchors: tuple[str, ...], value_res: tuple[str, ...]) -> Finding | None:
     negated: Finding | None = None
     blank: Finding | None = None
@@ -336,6 +351,8 @@ def _find_rule(text: str, key: str, label: str, anchors: tuple[str, ...], value_
                         return Finding(key, label, value, _context(text, m.start(), m.end() + len(value)))
                     continue
                 v = re.search(value_re, line if value_re is _DATE else sentence, re.IGNORECASE)
+                if not v and value_re is _DATE and _word_date(line):
+                    return Finding(key, label, _word_date(line), _context(text, m.start(), m.end() + 60))
                 if not v:
                     if value_re is _DATE and blank is None:
                         e = re.search(r"«\s*_*\s*»\s*([а-яё]+)\s+(\d{4})(?:[^\d\n|]{0,25}(\d{1,2}[:.]\d{2}))?", line, re.I)
@@ -394,9 +411,12 @@ def find_penalties(text: str, limit: int = 10) -> list[Finding]:
             continue
         if _NOT_SUPPLIER_PENALTY.search(s):
             continue
-        v = re.search(_PCT, s, re.IGNORECASE) or re.search(_MONEY, s, re.IGNORECASE)
+        v = (re.search(r"1/\d{3}\s*(?:\([^)]*\)\s*)?[^.]{0,60}?ключев\w*\s+ставк\w*", s, re.I)
+             or re.search(_PCT, s, re.IGNORECASE) or re.search(_MONEY, s, re.IGNORECASE))
         if not v:
             continue
+        if "ключев" in v.group(0).lower():
+            v = re.match(r"(1/\d{3})", v.group(0)) and type("V", (), {"group": lambda self, i=0, x=v.group(0)[:5]: x + " ключевой ставки ЦБ"})()
         val = re.sub(r"\s*\([^)]*\)\s*", " ", v.group(0)).strip()
         per = re.search(r"за\s+каждый\s+(день|час|календарный\s+день|рабочий\s+день|случай)", s, re.IGNORECASE)
         value = val + (f" за каждый {per.group(1)}" if per else "")
@@ -412,6 +432,14 @@ def find_penalties(text: str, limit: int = 10) -> list[Finding]:
 
 def find_criteria(text: str) -> list[dict]:
     """Критерии оценки с весами: ищем в окрестности слов «критерии оценки», выбираем набор с суммой ≈100."""
+    explicit: dict[str, float] = {}
+    for m in re.finditer(r"([А-ЯЁ][^()\n]{3,100}?)\s*\(\s*значимост\w*\s+критери\w*[^)%]{0,40}?(\d{1,3})\s*%\s*\)", text):
+        for name, pat in CRITERIA:
+            if re.search(pat, m.group(1), re.I) and name not in explicit:
+                explicit[name] = float(m.group(2))
+                break
+    if len(explicit) >= 2 and abs(sum(explicit.values()) - 100) < 0.5:
+        return [{"name": k, "weight": v} for k, v in explicit.items()]
     best: dict[str, float] = {}
     for m in re.finditer(r"критери\w*\s+оценки|значимост\w*\s+критери", text, re.IGNORECASE):
         block = text[m.start(): m.start() + 3000]
@@ -430,7 +458,7 @@ def find_criteria(text: str) -> list[dict]:
     return [{"name": k, "weight": v} for k, v in best.items()]
 
 
-def find_items(text: str, limit: int = 60) -> list[str]:
+def find_items(text: str, limit: int = 200) -> list[str]:
     """Строки таблиц со спецификацией (ед. измерения + количество), без дублей по названию."""
     rows: list[str] = []
     names: set[str] = set()
@@ -604,6 +632,9 @@ def read_files(paths: list[str | Path]) -> tuple[str, list[dict]]:
     files: list[dict] = []
     with tempfile.TemporaryDirectory() as tmp:
         for p in expand_files(paths, Path(tmp)):
+            if re.search(r"паспорт|^(?:\d+_)?\d{4}-\d{2}-\d{2}\s+—\s", p.name, re.I):
+                files.append({"name": p.name, "chars": 0, "error": "пропущен — похоже на готовый паспорт/сводку"})
+                continue
             try:
                 t = extract_text(p)
                 files.append({"name": p.name, "chars": len(t),
