@@ -17,7 +17,7 @@ from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import analyze, profit, search
+from . import ai, analyze, profit, search
 
 DEFAULT_PORT = 8765
 MAX_BODY = 60 * 1024 * 1024  # 60 МБ на запрос (документы приходят в base64)
@@ -67,8 +67,22 @@ def api_analyze(data: dict) -> dict:
             p = Path(tmp) / f"{i}_{name}"
             p.write_bytes(base64.b64decode(f["data"]))
             paths.append(p)
-        report = analyze.analyze_files(paths)
-    return report.to_dict()
+        text, file_info = analyze.read_files(paths)
+    report = analyze.analyze_text(text)
+    report.files = [dict(fi, name=fi["name"].split("_", 1)[-1]) for fi in file_info]
+    result = report.to_dict()
+    if data.get("ai"):
+        try:
+            result["ai"] = ai.passport(text)
+        except Exception as exc:
+            result["ai_error"] = str(exc)
+    return result
+
+
+def api_settings(data: dict) -> dict:
+    if "anthropic_api_key" in data:
+        ai.save_api_key(str(data["anthropic_api_key"] or ""))
+    return {"ai_available": ai.available()}
 
 
 def api_profit(data: dict) -> dict:
@@ -121,7 +135,7 @@ def api_open(data: dict) -> dict:
     return {"browser": open_url(str(data.get("url") or ""))}
 
 
-ROUTES = {"/api/open": api_open, "/api/search": api_search, "/api/analyze": api_analyze, "/api/profit": api_profit}
+ROUTES = {"/api/settings": api_settings, "/api/open": api_open, "/api/search": api_search, "/api/analyze": api_analyze, "/api/profit": api_profit}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -324,8 +338,13 @@ details{margin-top:4px}summary{cursor:pointer;color:var(--muted);font-size:13px}
 
 <section id="a">
  <div class="card">
-  <div class="drop" id="drop">Перетащите сюда документацию закупки<br><span class="muted">.docx, .pdf, .txt, .html — можно несколько файлов</span></div>
-  <input type="file" id="afile" multiple accept=".docx,.pdf,.txt,.html,.htm" hidden>
+  <div class="drop" id="drop">Перетащите сюда документацию закупки<br><span class="muted">.docx, .doc, .xlsx, .xls, .pdf, .zip-архив — можно сразу все файлы</span></div>
+  <input type="file" id="afile" multiple accept=".docx,.doc,.xlsx,.xls,.pdf,.zip,.rtf,.txt,.html,.htm" hidden>
+  <label class="chk" style="margin-top:12px"><input type="checkbox" id="aion"> ИИ-разбор (паспорт закупки от Claude, примерно 10–50 ₽ за тендер)</label>
+  <details id="aikey"><summary class="muted">Ключ Anthropic API <span id="aistate"></span></summary>
+   <p class="muted">Ключ создаётся на console.anthropic.com → API Keys (нужна оплата картой). Хранится только на этом компьютере.</p>
+   <input type="password" id="aikeyv" placeholder="sk-ant-..." style="width:100%;max-width:420px"> <button type="button" class="go" id="aisave" style="margin-top:6px">Сохранить ключ</button>
+  </details>
  </div>
  <div id="ar"></div>
 </section>
@@ -381,12 +400,40 @@ $('#sfile').onchange=e=>{const file=e.target.files[0];if(!file)return;const f=$(
  busy(null,$('#sr'),async()=>{const o=formData(f);o.html=await file.text();showTenders((await api('/api/search',o)).tenders);});};
 
 const b64=file=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.onerror=no;r.readAsDataURL(file);});
+function md(src){
+ const inl=t=>esc(t).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/_(.+?)_/g,'<i>$1</i>');
+ const out=[];let tbl=null,list=null;
+ const flush=()=>{if(tbl){out.push('<table>'+tbl.join('')+'</table>');tbl=null}if(list){out.push('</'+list+'>');list=null}};
+ for(const raw of src.split('\n')){const l=raw.trim();
+  if(l.startsWith('|')){if(list){out.push('</'+list+'>');list=null}
+   if(/^\|[\s:|-]+\|$/.test(l))continue;
+   const cells=l.replace(/^\||\|$/g,'').split('|').map(c=>c.trim());
+   const tag=tbl?'td':'th';(tbl=tbl||[]).push('<tr>'+cells.map(c=>'<'+tag+'>'+inl(c)+'</'+tag+'>').join('')+'</tr>');continue}
+  if(tbl){out.push('<table>'+tbl.join('')+'</table>');tbl=null}
+  let m;
+  if(m=l.match(/^(#{1,4})\s+(.*)/)){flush();out.push('<h3>'+inl(m[2])+'</h3>');continue}
+  if(m=l.match(/^(?:[-*•]|\d+[.)])\s+(.*)/)){const t=/^\d/.test(l)?'ol':'ul';if(list!==t){flush();out.push('<'+t+'>');list=t}out.push('<li>'+inl(m[1])+'</li>');continue}
+  flush();if(l)out.push('<p>'+inl(l)+'</p>');}
+ flush();return out.join('');}
+async function aiState(body){try{const r=await api('/api/settings',body||{});$('#aistate').textContent=r.ai_available?'— сохранён ✓':'— не задан';$('#aion').disabled=!r.ai_available;if(!r.ai_available)$('#aion').checked=false;return r}catch(e){}}
+$('#aisave').onclick=async()=>{try{await aiState({anthropic_api_key:$('#aikeyv').value});$('#aikeyv').value='';}catch(e){alert(e.message)}};
+aiState();
 async function analyzeFiles(files){
  busy(null,$('#ar'),async()=>{
   const payload=[];for(const f of files)payload.push({name:f.name,data:await b64(f)});
-  const r=await api('/api/analyze',{files:payload});
-  let h='<div class="card"><p class="muted">Файлы: '+[...files].map(f=>esc(f.name)).join(', ')+'</p><h3>Ключевые условия</h3>';
+  const useAI=$('#aion').checked;
+  if(useAI)$('#ar').innerHTML='<div class="card muted">Claude читает документацию — обычно 1–3 минуты…</div>';
+  const r=await api('/api/analyze',{files:payload,ai:useAI});
+  let h='';
+  if(r.ai){h+='<div class="card">'+md(r.ai.markdown)+'<p class="muted">ИИ-разбор ('+esc(r.ai.model)+'), стоимость ≈ $'+r.ai.cost_usd+'. Проверяйте ключевые цифры по документации.</p></div>'}
+  else if(r.ai_error){h+='<div class="card err">ИИ-разбор не выполнен: '+esc(r.ai_error)+'</div>'}
+  h+='<div class="card"><h3>Файлы</h3>'+r.files.map(f=>'<div class="'+(f.error?'err':'muted')+'">'+esc(f.name)+(f.error?' — '+esc(f.error):' — '+f.chars.toLocaleString('ru')+' симв.')+'</div>').join('');
+  h+='<h3>Ключевые условия</h3>';
   h+=r.findings.length?'<table>'+r.findings.map(f=>'<tr><td>'+esc(f.label)+'<details><summary>где в тексте</summary><span class="muted">…'+esc(f.context)+'…</span></details></td><td><b>'+esc(f.value)+'</b></td></tr>').join('')+'</table>':'<p class="muted">не найдено</p>';
+  if(r.penalties.length)h+='<h3>Санкции</h3><table>'+r.penalties.map(f=>'<tr><td style="white-space:nowrap"><b>'+esc(f.value)+'</b></td><td class="muted">'+esc(f.context)+'</td></tr>').join('')+'</table>';
+  if(r.criteria.length)h+='<h3>Критерии оценки</h3><table>'+r.criteria.map(c=>'<tr><td>'+esc(c.name)+'</td><td><b>'+c.weight+'%</b></td></tr>').join('')+'</table>';
+  if(r.items.length)h+='<details><summary><b>Позиции из таблиц ('+r.items.length+')</b></summary>'+r.items.map(x=>'<div class="muted">'+esc(x)+'</div>').join('')+'</details>';
+  if(r.requirements.length)h+='<details><summary><b>Требования к участнику ('+r.requirements.length+')</b></summary>'+r.requirements.map(x=>'<div class="muted">• '+esc(x)+'</div>').join('')+'</details>';
   h+='<h3>Риски</h3>'+(r.risks.length?r.risks.map(x=>'<div class="r-'+esc(x.level)+'">● ['+esc(x.level)+'] '+esc(x.message)+'</div>').join(''):'<p class="muted">явных рисков не найдено</p>');
   const kw=Object.entries(r.keywords);
   h+='<h3>Упоминания</h3>'+(kw.length?kw.map(([k,n])=>esc(k)+': '+n).join(' · '):'<p class="muted">—</p>');

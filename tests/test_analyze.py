@@ -16,9 +16,9 @@ def test_findings():
     assert r.get("contract_security").value == "30%"
     assert r.get("payment_term").value == "60 кал. дн."
     assert r.get("delivery_term").value == "3 раб. дн."
-    assert r.get("penalty").value == "0.1%"
+    assert r.penalties[0].value == "0,1 % за каждый день"
     assert r.get("warranty").value.startswith("12")
-    assert r.get("advance") is None
+    assert r.get("advance").value == "не требуется"
 
 
 def test_risks_and_keywords():
@@ -52,3 +52,40 @@ def test_cp1251_text(tmp_path):
     path = tmp_path / "doc.txt"
     path.write_bytes("Обеспечение исполнения договора 10 %".encode("cp1251"))
     assert analyze_files([path]).get("contract_security").value == "10%"
+
+
+def test_fruits_tender_like_passport():
+    from datetime import date
+    r = analyze_text((FIX / "doc_fruits.txt").read_text(encoding="utf-8"), today=date(2026, 11, 8))
+    v = {f.key: f.value for f in r.findings}
+    assert v["procedure"] == "конкурс" and v["platform"] == "Росэлторг"
+    assert v["nmc"] == "19 891 000 ₽"
+    assert v["bid_deadline"] == "23.11.2026 12:00"
+    assert v["bid_security"] == "не требуется"
+    assert v["delivery_place"].startswith("Московская обл")
+    assert v["shelf_life"] == "50%"
+    assert [p.value for p in r.penalties] == ["10 % за каждый день", "10 % за каждый час"]
+    assert {c["name"]: c["weight"] for c in r.criteria}["Цена"] == 30
+    assert len(r.items) == 2
+    msgs = " | ".join(x.message for x in r.risks)
+    assert "Объём не гарантирован" in msgs and "Почасовая" in msgs and "рынку" in msgs
+    assert "без эквивалента" not in msgs  # товарный знак тут — про маркировку
+
+
+def test_xlsx_and_zip(tmp_path):
+    from tender_search.analyze import read_files
+    sheet = ('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+             '<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c><c><v>6000</v></c></row></sheetData></worksheet>')
+    sst = ('<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+           '<si><t>Ананас свежий</t></si><si><t>кг</t></si></sst>')
+    x = tmp_path / "НМЦ.xlsx"
+    with zipfile.ZipFile(x, "w") as zf:
+        zf.writestr("xl/worksheets/sheet1.xml", sheet)
+        zf.writestr("xl/sharedStrings.xml", sst)
+    z = tmp_path / "docs.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.write(x, "НМЦ.xlsx")
+        zf.writestr("readme.bin", b"\x00")
+    text, files = read_files([z])
+    assert "| Ананас свежий | кг | 6000 |" in text
+    assert [f["name"] for f in files] == ["НМЦ.xlsx"]

@@ -22,15 +22,66 @@ W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 # ---------------------------------------------------------------- извлечение текста
 
 def read_docx(path: Path) -> str:
+    """Текст абзацев и таблиц (строки таблиц — через « | »)."""
     with zipfile.ZipFile(path) as zf:
         xml = zf.read("word/document.xml")
     root = ElementTree.fromstring(xml)
-    paragraphs = []
-    for p in root.iter(W_NS + "p"):
-        parts = [t.text or "" for t in p.iter(W_NS + "t")]
-        if parts:
-            paragraphs.append("".join(parts))
-    return "\n".join(paragraphs)
+    body = root.find(W_NS + "body")
+    lines: list[str] = []
+
+    def para_text(p) -> str:
+        return "".join(t.text or "" for t in p.iter(W_NS + "t"))
+
+    for el in (body if body is not None else root):
+        if el.tag == W_NS + "p":
+            t = para_text(el)
+            if t.strip():
+                lines.append(t)
+        elif el.tag == W_NS + "tbl":
+            for tr in el.iter(W_NS + "tr"):
+                cells = [" ".join(para_text(p) for p in tc.iter(W_NS + "p")).strip()
+                         for tc in tr.findall(W_NS + "tc")]
+                if any(cells):
+                    lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def read_xlsx(path: Path) -> str:
+    """Все листы .xlsx построчно, ячейки через « | » (без сторонних библиотек)."""
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with zipfile.ZipFile(path) as zf:
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            for si in ElementTree.fromstring(zf.read("xl/sharedStrings.xml")).iter(ns + "si"):
+                shared.append("".join(t.text or "" for t in si.iter(ns + "t")))
+        sheets = sorted(n for n in zf.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n))
+        lines: list[str] = []
+        for name in sheets:
+            for row in ElementTree.fromstring(zf.read(name)).iter(ns + "row"):
+                cells = []
+                for c in row.iter(ns + "c"):
+                    v = c.find(ns + "v")
+                    if c.get("t") == "s" and v is not None:
+                        cells.append(shared[int(v.text)])
+                    elif c.get("t") == "inlineStr":
+                        cells.append("".join(t.text or "" for t in c.iter(ns + "t")))
+                    elif v is not None and v.text:
+                        cells.append(v.text)
+                if any(x.strip() for x in cells):
+                    lines.append("| " + " | ".join(x.strip() for x in cells) + " |")
+    return "\n".join(lines)
+
+
+def read_with_textutil(path: Path) -> str:
+    """.doc / .rtf / .xls через textutil (есть в каждом macOS)."""
+    import shutil
+    import subprocess
+    if shutil.which("textutil"):
+        r = subprocess.run(["textutil", "-convert", "txt", "-stdout", str(path)],
+                           capture_output=True, timeout=120)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.decode("utf-8", errors="replace")
+    raise RuntimeError(f"{path.name}: формат {path.suffix} не читается, сохраните как .docx/.xlsx/.pdf")
 
 
 def read_pdf(path: Path) -> str:
@@ -62,19 +113,56 @@ def extract_text(path: str | Path) -> str:
     suffix = path.suffix.lower()
     if suffix == ".docx":
         return read_docx(path)
+    if suffix in (".xlsx", ".xlsm"):
+        return read_xlsx(path)
     if suffix == ".pdf":
         return read_pdf(path)
     if suffix in (".html", ".htm"):
         return read_html(path)
-    if suffix == ".doc":
-        raise RuntimeError(f"{path.name}: формат .doc не поддерживается, сохраните файл как .docx")
-    return _read_text_file(path)
+    if suffix in (".doc", ".rtf", ".xls", ".odt"):
+        return read_with_textutil(path)
+    if suffix in (".txt", ".csv", ".xml", ""):
+        return _read_text_file(path)
+    raise RuntimeError(f"{path.name}: формат {suffix} не поддерживается")
+
+
+SUPPORTED = (".docx", ".xlsx", ".xlsm", ".pdf", ".html", ".htm", ".doc", ".rtf", ".xls", ".odt", ".txt", ".csv", ".xml")
+
+
+def expand_files(paths: list[str | Path], workdir: Path | None = None) -> list[Path]:
+    """Раскрывает .zip-архивы (ЕИС часто выкладывает документацию архивом)."""
+    import tempfile
+    out: list[Path] = []
+    for p in map(Path, paths):
+        if p.suffix.lower() == ".zip":
+            dest = Path(tempfile.mkdtemp(prefix="tender-zip-", dir=workdir))
+            with zipfile.ZipFile(p) as zf:
+                for info in zf.infolist():
+                    name = info.filename
+                    if not (info.flag_bits & 0x800):  # имена в cp866 (архивы из Windows)
+                        try:
+                            name = name.encode("cp437").decode("cp866")
+                        except (UnicodeEncodeError, UnicodeDecodeError):
+                            pass
+                    if info.is_dir() or Path(name).suffix.lower() not in SUPPORTED + (".zip",):
+                        continue
+                    target = dest / Path(name).name
+                    target.write_bytes(zf.read(info))
+                    out.extend(expand_files([target], workdir))
+        else:
+            out.append(p)
+    return out
 
 
 # ---------------------------------------------------------------- правила поиска
 
 _PCT = r"(\d{1,3}(?:[.,]\d+)?)\s*(?:\([^)]{0,40}\)\s*)?(?:%|процент)"
 _DAYS = r"(\d{1,3})\s*\(?[а-яё\s-]*\)?\s*(рабоч\w*|календарн\w*)?\s*дн"
+_MONEY = (r"(\d{1,3}(?:[\s ]\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?)"
+          r"\s*(?:\([^)]{0,120}\)\s*)?(?:руб|₽|р\.)")
+_DATE = r"(\d{2}\.\d{2}\.\d{4})(?:[^\d\n]{0,20}(\d{1,2}[:.]\d{2}))?"
+_REST = "REST"  # значение — остаток строки после якоря
+_NEG = r"не\s+(?:предусм|установл|требует|требуют|устанавлива|взима)"
 
 
 @dataclass
@@ -96,6 +184,12 @@ class AnalysisReport:
     findings: list[Finding] = field(default_factory=list)
     risks: list[Risk] = field(default_factory=list)
     keywords: dict[str, int] = field(default_factory=dict)
+    criteria: list[dict] = field(default_factory=list)
+    items: list[str] = field(default_factory=list)
+    requirements: list[str] = field(default_factory=list)
+    penalties: list[Finding] = field(default_factory=list)
+    files: list[dict] = field(default_factory=list)
+    ai: dict | None = None
 
     def get(self, key: str) -> Finding | None:
         return next((f for f in self.findings if f.key == key), None)
@@ -105,29 +199,62 @@ class AnalysisReport:
             "findings": [f.__dict__ for f in self.findings],
             "risks": [r.__dict__ for r in self.risks],
             "keywords": self.keywords,
+            "criteria": self.criteria,
+            "items": self.items,
+            "requirements": self.requirements,
+            "penalties": [f.__dict__ for f in self.penalties],
+            "files": self.files,
+            "ai": self.ai,
         }
 
 
-# (ключ, подпись, регулярка «якоря», регулярка значения рядом с якорем)
-RULES: list[tuple[str, str, str, str]] = [
-    ("bid_security", "Обеспечение заявки", r"обеспечени\w*\s+заявк", _PCT),
+# (ключ, подпись, регулярка «якоря», регулярки значения рядом с якорем по порядку)
+RULES: list[tuple[str, str, str, tuple[str, ...]]] = [
+    ("subject", "Предмет закупки",
+     r"(?:предмет\w*\s+(?:договора|закупки)|наименование\s+(?:предмета\s+)?(?:закупки|лота))", (_REST,)),
+    ("customer", "Заказчик", r"(?:наименование\s+заказчика|(?:^|\n)\s*\|?\s*заказчик\b)", (_REST,)),
+    ("nmc", "Начальная (максимальная) цена",
+     r"(?:начальн\w*\s*\(?\s*максимальн\w*\s*\)?\s*цен\w*|\bНМЦ[ДК]?\b)", (_MONEY,)),
+    ("bid_deadline", "Окончание подачи заявок",
+     r"(?:окончани\w*|последн\w*\s+д\w+)[^.\n]{0,60}?подач\w*[^.\n]{0,25}?заяв", (_DATE,)),
+    ("summary_date", "Рассмотрение / подведение итогов",
+     r"(?:подведени\w*\s+итог|рассмотрени\w*\s+(?:и\s+оценк\w*\s+)?(?:вторых\s+частей\s+)?заяв)", (_DATE,)),
+    ("bid_security", "Обеспечение заявки", r"обеспечени\w*\s+заявк", (_PCT, _MONEY)),
     ("contract_security", "Обеспечение исполнения договора",
-     r"обеспечени\w*\s+исполнени\w*\s+(?:договор|контракт)", _PCT),
+     r"обеспечени\w*\s+исполнени\w*\s+(?:договор|контракт)", (_PCT, _MONEY)),
     ("warranty_security", "Обеспечение гарантийных обязательств",
-     r"обеспечени\w*\s+гарантийн", _PCT),
-    ("advance", "Аванс", r"аванс", _PCT),
-    ("payment_term", "Срок оплаты", r"(?:оплат\w*|расч[её]т\w*)[^.]{0,80}?(?:в\s+течение|не\s+позднее)", _DAYS),
+     r"обеспечени\w*\s+гарантийн", (_PCT, _MONEY)),
+    ("advance", "Аванс", r"аванс", (_PCT, _MONEY)),
+    ("payment_term", "Срок оплаты",
+     r"(?:оплат\w*|расч[её]т\w*)[^.]{0,80}?(?:в\s+течение|не\s+позднее|в\s+срок\s+не\s+более)", (_DAYS,)),
     ("delivery_term", "Срок поставки/выполнения",
-     r"(?:срок\w*\s+(?:поставк|выполнени|оказани)|поставк\w*[^.]{0,40}в\s+течение)", _DAYS),
-    ("penalty", "Неустойка (пени/штраф)", r"(?:пен[ияей]|штраф|неустойк)", _PCT),
-    ("warranty", "Гарантийный срок", r"гарантийн\w*\s+срок", r"(\d{1,3})\s*\(?[а-яё\s-]*\)?\s*(месяц\w*|мес\.|год\w*|лет)"),
+     r"(?:срок\w*\s+(?:поставк|выполнени|оказани)|поставк\w*[^.]{0,40}в\s+течение)", (_DAYS,)),
+    ("delivery_place", "Место поставки",
+     r"мест\w*\s+(?:поставк\w*|доставк\w*|выполнени\w*\s+работ|оказани\w*\s+услуг)(?:\s+(?:товар\w*|продукци\w*))?",
+     (_REST,)),
+    ("contract_period", "Срок действия договора",
+     r"срок\w*\s+(?:действия|исполнения)\s+договора", (_REST,)),
+    ("warranty", "Гарантийный срок", r"гарантийн\w*\s+срок",
+     (r"(\d{1,3})\s*\(?[а-яё\s-]*\)?\s*(месяц\w*|мес\.|год\w*|лет)",)),
+    ("shelf_life", "Остаточный срок годности", r"остаточн\w*\s+срок\w*\s+годност", (_PCT,)),
 ]
+
+PROCEDURES = [
+    ("конкурс", r"конкурс\w*\s+в\s+электронной\s+форме|электронн\w*\s+конкурс|открыт\w*\s+конкурс"),
+    ("аукцион", r"аукцион\w*\s+в\s+электронной\s+форме|электронн\w*\s+аукцион|открыт\w*\s+аукцион"),
+    ("запрос котировок", r"запрос\w*\s+котировок"),
+    ("запрос предложений", r"запрос\w*\s+предложений"),
+    ("закупка у единственного поставщика", r"единственн\w*\s+поставщик"),
+]
+PLATFORMS = (r"(Росэлторг|РТС-тендер|Сбербанк-АСТ|ЭТП\s+ГПБ|Фабрикант|B2B-Center|ТЭК-Торг|"
+             r"ЕЭТП|OTC\.ru|ТендерПро|Tender\.Pro|lot-online|РАД|ZakazRF|АГЗ\s+РТ|Электронная\s+торговая\s+площадка\s+[«\"][^»\"]{3,40}[»\"])")
 
 KEYWORDS = {
     "или эквивалент": r"или\s+эквивалент",
     "эквивалент не допускается": r"эквивалент\w*\s+не\s+допуска",
     "товарный знак": r"товарн\w+\s+знак",
     "МСП": r"(?:субъект\w*\s+малого|\bМСП\b)",
+    "только для МСП": r"(?:участник\w*\s+(?:закупки\s+)?(?:могут\s+быть\s+)?только\s+субъект|только\s+(?:для\s+)?(?:субъектов\s+)?МСП)",
     "приоритет российских товаров": r"приоритет\w*[^.]{0,60}российск",
     "национальный режим / ПП 1875": r"(?:национальн\w+\s+режим|1875)",
     "опыт исполнения": r"опыт\w*\s+(?:исполнени|выполнени|поставк)",
@@ -136,7 +263,23 @@ KEYWORDS = {
     "переторжка": r"переторжк",
     "односторонний отказ": r"односторонн\w+\s+(?:отказ|порядк)",
     "приёмка с экспертизой": r"экспертиз",
+    "ISO 22000 / ХАССП": r"(?:ISO\s*22000|ХАССП|HACCP)",
+    "ЭДО / УПД": r"(?:\bЭДО\b|электронн\w+\s+документооборот|\bУПД\b)",
+    "несколько победителей": r"(?:нескольк\w+|двум|тр[её]м|три)\s+(?:победител|участник\w+\s+закупки)",
 }
+
+CRITERIA = [
+    ("Цена", r"цен\w*\s*(?:договора|предложени\w*)?"),
+    ("Качество", r"качеств\w*"),
+    ("Квалификация", r"квалификац\w*"),
+    ("Опыт", r"опыт\w*"),
+    ("Деловая репутация", r"делов\w+\s+репутац\w*"),
+    ("Финансовая устойчивость", r"финансов\w+\s+(?:устойчив|состояни)\w*"),
+    ("Срок поставки", r"срок\w*\s+поставк\w*"),
+    ("Наличие ресурсов", r"(?:наличи\w+\s+)?(?:материальн|трудов|кадров)\w*\s+ресурс\w*"),
+]
+
+_UNIT = r"(?:кг|шт|л|т|м2|м3|м|упак|пач|компл|ед|усл|рул|коробк|бут|бан)\.?"
 
 
 def _context(text: str, start: int, end: int, pad: int = 120) -> str:
@@ -145,37 +288,156 @@ def _context(text: str, start: int, end: int, pad: int = 120) -> str:
     return " ".join(text[s:e].split())
 
 
-def _find_rule(text: str, key: str, label: str, anchor: str, value_re: str) -> Finding | None:
+def _clean_rest(window: str) -> str:
+    v = window.split("\n", 1)[0]
+    v = re.sub(r"^[\s:—–\-|]+", "", v)
+    v = v.split("|", 1)[0]
+    return v.strip(" ;:,.")[:220]
+
+
+def _find_rule(text: str, key: str, label: str, anchor: str, value_res: tuple[str, ...]) -> Finding | None:
+    negated: Finding | None = None
     for m in re.finditer(anchor, text, re.IGNORECASE):
-        window = text[m.start(): m.end() + 250]
-        # значение ищем только в пределах того же предложения
-        window = re.split(r"\n|\.\s", window, maxsplit=1)[0]
-        if re.search(r"не\s+(?:предусм|установл|требует)", window, re.IGNORECASE):
+        window = text[m.end(): m.end() + 300]
+        # значение ищем в пределах той же строки/предложения (в таблице — до конца строки)
+        sentence = re.split(r"\n|(?<!\d)\.\s", window, maxsplit=1)[0]
+        if re.search(_NEG, text[m.start(): m.end()] + sentence[:120], re.IGNORECASE):
+            if negated is None and key in ("bid_security", "contract_security", "warranty_security", "advance"):
+                negated = Finding(key, label, "не требуется", _context(text, m.start(), m.end() + 120))
             continue
-        v = re.search(value_re, window, re.IGNORECASE)
-        if v:
-            value = " ".join(g for g in v.groups() if g) if v.groups() else v.group(0)
+        for value_re in value_res:
+            if value_re == _REST:
+                value = _clean_rest(window)
+                if len(value) >= 4 and not re.fullmatch(r"[\d\s.,]+", value):
+                    return Finding(key, label, value, _context(text, m.start(), m.end() + len(value)))
+                continue
+            v = re.search(value_re, sentence, re.IGNORECASE)
+            if not v:
+                continue
             if value_re is _DAYS:
                 kind = v.group(2) or ""
                 value = f"{v.group(1)} {'раб.' if kind.startswith('раб') else 'кал.' if kind else ''} дн.".replace("  ", " ")
             elif value_re is _PCT:
                 value = v.group(1).replace(",", ".") + "%"
+            elif value_re is _MONEY:
+                num = float(re.sub(r"[\s ]", "", v.group(1)).replace(",", "."))
+                value = f"{num:,.2f}".replace(",", " ").replace(".00", "") + " ₽"
+            elif value_re is _DATE:
+                value = v.group(1) + (f" {v.group(2).replace('.', ':')}" if v.group(2) else "")
+            else:
+                value = " ".join(g for g in v.groups() if g) if v.groups() else v.group(0)
             return Finding(key, label, value, _context(text, m.start(), m.end() + v.end()))
-    return None
+    return negated
 
 
 def _num(value: str) -> float | None:
-    m = re.search(r"\d+(?:\.\d+)?", value)
+    m = re.search(r"\d+(?:\.\d+)?", value.replace(" ", ""))
     return float(m.group(0)) if m else None
 
 
-def assess_risks(report: AnalysisReport, text: str) -> list[Risk]:
+def _sentences(text: str):
+    for m in re.finditer(r"[^.\n]*(?:\.(?!\d)|\n|$)", text):
+        s = m.group(0).strip()
+        if s:
+            yield s
+
+
+def find_penalties(text: str, limit: int = 6) -> list[Finding]:
+    """Все санкции поставщика (пени/штрафы), кроме условий банковской гарантии."""
+    out: list[Finding] = []
+    seen: set[str] = set()
+    for s in _sentences(text):
+        if not re.search(r"(?:пен[ияейю]|штраф|неустойк)", s, re.IGNORECASE):
+            continue
+        if re.search(r"банковск|гарант\w*\s+обязан|заказчик\w*\s+(?:уплачивает|несет|выплачивает)", s, re.IGNORECASE):
+            continue
+        v = re.search(_PCT, s, re.IGNORECASE) or re.search(_MONEY, s, re.IGNORECASE)
+        if not v:
+            continue
+        val = v.group(0).strip()
+        per = re.search(r"за\s+каждый\s+(день|час|календарный\s+день|рабочий\s+день|случай)", s, re.IGNORECASE)
+        value = val + (f" за каждый {per.group(1)}" if per else "")
+        if value in seen:
+            continue
+        seen.add(value)
+        out.append(Finding("penalty", "Санкция", value, " ".join(s.split())[:300]))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def find_criteria(text: str) -> list[dict]:
+    """Критерии оценки с весами (значимостью) в процентах."""
+    found: dict[str, float] = {}
+    for line in text.splitlines():
+        low = line.lower()
+        if "%" not in line or not any(w in low for w in ("критери", "значимост", "|", "балл")):
+            continue
+        for name, pat in CRITERIA:
+            m = re.search(pat + r"[^%\n]{0,80}?(\d{1,3}(?:[.,]\d+)?)\s*%", line, re.IGNORECASE)
+            if m and name not in found:
+                pct = float(m.group(1).replace(",", "."))
+                if 0 < pct <= 100:
+                    found[name] = pct
+    if sum(found.values()) > 100.5:  # не похоже на таблицу весов
+        return []
+    return [{"name": k, "weight": v} for k, v in found.items()]
+
+
+def find_items(text: str, limit: int = 40) -> list[str]:
+    """Строки таблиц со спецификацией: есть единица измерения и количество."""
+    rows: list[str] = []
+    for line in text.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) < 3 or not re.search(r"[А-Яа-яЁё]{3,}", line):
+            continue
+        if re.search(r"\|\s*" + _UNIT + r"\s*\|", line, re.IGNORECASE) or re.search(
+                r"\d\s*" + _UNIT + r"(?:\s|\||$)", line, re.IGNORECASE):
+            short = " | ".join(c[:80] for c in cells if c)
+            if short not in rows:
+                rows.append(short)
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def find_requirements(text: str, limit: int = 8) -> list[str]:
+    out: list[str] = []
+    for s in _sentences(text):
+        if re.search(r"участник\w*\s+(?:закупки\s+)?(?:должен|должны|обязан)|требовани\w*\s+к\s+участник", s, re.IGNORECASE):
+            s = " ".join(s.split())
+            if 25 < len(s) and s[:300] not in out:
+                out.append(s[:300])
+        if len(out) >= limit:
+            break
+    return out
+
+
+def assess_risks(report: AnalysisReport, text: str, today=None) -> list[Risk]:
+    from datetime import date, datetime
+    today = today or date.today()
     risks: list[Risk] = []
     low = text.lower()
 
     def val(key: str) -> float | None:
         f = report.get(key)
-        return _num(f.value) if f else None
+        return _num(f.value) if f and f.value.endswith("%") else None
+
+    dl = report.get("bid_deadline")
+    if dl:
+        try:
+            d = datetime.strptime(dl.value[:10], "%d.%m.%Y").date()
+            left = (d - today).days
+            if left < 0:
+                risks.append(Risk("высокий", f"Срок подачи заявок истёк ({dl.value})"))
+            elif left <= 3:
+                risks.append(Risk("высокий", f"До окончания подачи заявок {left} дн. ({dl.value})"))
+            elif left <= 7:
+                risks.append(Risk("средний", f"До окончания подачи заявок {left} дн. ({dl.value})"))
+        except ValueError:
+            pass
 
     cs = val("contract_security")
     if cs is not None and cs >= 20:
@@ -194,49 +456,103 @@ def assess_risks(report: AnalysisReport, text: str) -> list[Risk]:
             risks.append(Risk("высокий", f"Длинная отсрочка оплаты: {pay.value} — учтите стоимость денег"))
         elif days > 15:
             risks.append(Risk("средний", f"Отсрочка оплаты: {pay.value}"))
+        if report.keywords.get("МСП") and ("раб" in pay.value and days > 7 or "кал" in pay.value and days > 15):
+            risks.append(Risk("инфо", f"Для МСП по 223-ФЗ оплата обычно не позднее 7 раб. дней, здесь {pay.value} — проверьте"))
 
-    if report.get("advance") is None:
+    adv = report.get("advance")
+    if adv is None or adv.value == "не требуется":
         risks.append(Risk("инфо", "Аванс не найден — закладывайте финансирование поставки за свой счёт"))
 
-    dl = report.get("delivery_term")
-    if dl and (_num(dl.value) or 99) <= 5:
-        risks.append(Risk("высокий", f"Очень короткий срок поставки/выполнения: {dl.value}"))
+    dt = report.get("delivery_term")
+    if dt and (_num(dt.value) or 99) <= 5:
+        risks.append(Risk("высокий", f"Очень короткий срок поставки/выполнения: {dt.value}"))
 
-    pen = val("penalty")
-    if pen is not None and pen >= 10:
-        risks.append(Risk("средний", f"Высокий штраф/неустойка: {pen:g}%"))
+    for p in report.penalties:
+        n = _num(p.value.split("%")[0]) if "%" in p.value else None
+        if "час" in p.value:
+            risks.append(Risk("высокий", f"Почасовая санкция: {p.value}"))
+        elif n is not None and "день" in p.value and n >= 1:
+            risks.append(Risk("высокий", f"Очень высокая пеня: {p.value}"))
+        elif n is not None and n >= 10:
+            risks.append(Risk("средний", f"Высокий штраф: {p.value}"))
 
-    if report.keywords.get("эквивалент не допускается") or (
-        report.keywords.get("товарный знак") and not report.keywords.get("или эквивалент")
-    ):
-        risks.append(Risk("высокий", "Указан товарный знак без эквивалента — возможна закупка «под поставщика»"))
+    if re.search(r"(?:минимальн\w*\s+(?:объ[её]м|выборк|партии)[^.]{0,80}не\s+(?:гарантир|обязан))|"
+                 r"(?:не\s+обязан\w*\s+(?:выбрать|заказать|приобрести)[^.]{0,40}(?:весь|полн|максимальн))", low):
+        risks.append(Risk("высокий", "Объём не гарантирован: заказчик не обязан выбрать весь объём"))
+    elif re.search(r"по\s+заявк\w+\s+заказчик|в\s+пределах\s+(?:цены|суммы)\s+договора|до\s+исчерпани", low):
+        risks.append(Risk("средний", "Поставка по заявкам в пределах суммы — фактический объём может быть меньше плана"))
 
+    if re.search(r"(?:снижени\w*|пересмотр\w*)\s+цен[^.]{0,120}рыночн|рыночн\w*\s+цен[^.]{0,120}(?:снижени|пересмотр)", low):
+        risks.append(Risk("средний", "Заказчик может пересматривать цены по рынку в ходе договора"))
+    if re.search(r"удерж\w*[^.]{0,80}(?:неустойк|штраф|пен)", low):
+        risks.append(Risk("инфо", "Санкции могут удерживаться из оплаты"))
+    if report.keywords.get("несколько победителей") or re.search(r"распределени\w*[^.]{0,60}(?:объ[её]м|между\s+победител)", low):
+        risks.append(Risk("инфо", "Несколько победителей / распределение объёма — выручка меньше НМЦ"))
+    if report.keywords.get("эквивалент не допускается"):
+        risks.append(Risk("высокий", "Товарный знак без эквивалента — возможна закупка «под поставщика»"))
+    elif report.keywords.get("товарный знак") and not report.keywords.get("или эквивалент"):
+        risks.append(Risk("инфо", "Упоминается товарный знак, но «или эквивалент» не найден — проверьте, не требование ли это к маркировке"))
     if report.keywords.get("односторонний отказ"):
         risks.append(Risk("инфо", "Предусмотрен односторонний отказ заказчика — проверьте основания"))
-
     if "без возможности" in low and "субподряд" in low:
         risks.append(Risk("средний", "Ограничение на привлечение субподрядчиков/соисполнителей"))
-
+    if re.search(r"пропуск\w*[^.]{0,60}за\s+сч[её]т\s+(?:поставщик|исполнител)", low):
+        risks.append(Risk("инфо", "Пропуска / въезд за счёт поставщика — заложите в цену"))
+    if report.keywords.get("ISO 22000 / ХАССП"):
+        risks.append(Risk("инфо", "Требуется или оценивается ISO 22000 / ХАССП"))
     return risks
 
 
-def analyze_text(text: str) -> AnalysisReport:
+def analyze_text(text: str, today=None) -> AnalysisReport:
     report = AnalysisReport()
-    for key, label, anchor, value_re in RULES:
-        f = _find_rule(text, key, label, anchor, value_re)
+    for key, label, anchor, value_res in RULES:
+        f = _find_rule(text, key, label, anchor, value_res)
         if f:
             report.findings.append(f)
+    head = text[:20000]
+    for name, pat in PROCEDURES:
+        m = re.search(pat, head, re.IGNORECASE) or re.search(pat, text, re.IGNORECASE)
+        if m:
+            report.findings.insert(0, Finding("procedure", "Способ закупки", name, _context(text, m.start(), m.end())))
+            break
+    m = re.search(PLATFORMS, text)
+    if m:
+        report.findings.insert(1, Finding("platform", "Площадка", m.group(1), _context(text, m.start(), m.end())))
     for name, pattern in KEYWORDS.items():
         n = len(re.findall(pattern, text, re.IGNORECASE))
         if n:
             report.keywords[name] = n
-    report.risks = assess_risks(report, text)
+    report.penalties = find_penalties(text)
+    report.criteria = find_criteria(text)
+    report.items = find_items(text)
+    report.requirements = find_requirements(text)
+    report.risks = assess_risks(report, text, today)
     return report
 
 
-def analyze_files(paths: list[str | Path]) -> AnalysisReport:
-    text = "\n\n".join(extract_text(p) for p in paths)
-    return analyze_text(text)
+def read_files(paths: list[str | Path]) -> tuple[str, list[dict]]:
+    """Текст всех файлов (архивы раскрываются) и сводка по каждому файлу."""
+    import tempfile
+    parts: list[str] = []
+    files: list[dict] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for p in expand_files(paths, Path(tmp)):
+            try:
+                t = extract_text(p)
+                files.append({"name": p.name, "chars": len(t),
+                              "error": "" if t.strip() else "текст не извлечён (скан?)"})
+                if t.strip():
+                    parts.append(f"===== {p.name} =====\n{t}")
+            except Exception as exc:  # один плохой файл не должен ломать весь анализ
+                files.append({"name": p.name, "chars": 0, "error": str(exc)})
+    return "\n\n".join(parts), files
+
+
+def analyze_files(paths: list[str | Path], today=None) -> AnalysisReport:
+    text, files = read_files(paths)
+    report = analyze_text(text, today)
+    report.files = files
+    return report
 
 
 def format_report(report: AnalysisReport) -> str:

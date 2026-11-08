@@ -4,3 +4,4 @@ urllib3<2; python_version < "3.10"
 beautifulsoup4>=4.11
 pypdf>=4.0  # необязательно, только для PDF
 pywebview>=5.0  # необязательно, только для отдельного окна приложения (python -m tender_search app)
+anthropic>=0.40  # необязательно, только для ИИ-разбора документов
