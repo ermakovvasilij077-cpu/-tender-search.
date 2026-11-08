@@ -120,3 +120,9 @@ def test_explicit_criteria_and_word_dates():
 def test_word_date():
     from tender_search.analyze import _word_date
     assert _word_date("заявок: «16» ноября 2026 г. 12:00 (МСК)") == "16.11.2026 12:00"
+
+
+def test_start_vs_end_dates():
+    r = analyze_text((FIX / "doc_dates.txt").read_text(encoding="utf-8"))
+    assert r.get("bid_deadline").value == "23.11.2026 12:00"
+    assert r.get("summary_date").value == "27.11.2026"

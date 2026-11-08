@@ -221,7 +221,8 @@ RULES: list[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = [
     ("bid_deadline", "Окончание подачи заявок",
      (r"(?:окончани\w*|последн\w*\s+д\w+)[^.\n]{0,60}?подач\w*[^.\n]{0,25}?заяв\w*(?:[^:\n|]{0,60}:)?",), (_DATE,)),
     ("summary_date", "Рассмотрение / подведение итогов",
-     (r"(?:подведени\w*\s+итог|рассмотрени\w*\s+(?:и\s+оценк\w*\s+)?(?:вторых\s+частей\s+)?заяв)",), (_DATE,)),
+     (r"подведени\w*\s+итог\w*(?:[^:\n|]{0,60}:)?",
+      r"рассмотрени\w*\s+(?:и\s+оценк\w*\s+)?(?:вторых\s+частей\s+)?заяв\w*(?:[^:\n|]{0,60}:)?"), (_DATE,)),
     ("bid_security", "Обеспечение заявки", (r"обеспечени\w*\s+заявк",), (_PCT, _MONEY)),
     ("contract_security", "Обеспечение исполнения договора",
      (r"обеспечени\w*\s+исполнени\w*\s+(?:договор|контракт)",), (_PCT, _MONEY)),
@@ -337,6 +338,7 @@ def _find_rule(text: str, key: str, label: str, anchors: tuple[str, ...], value_
         for m in matches:
             window = text[m.end(): m.end() + 300]
             line = window.split("\n", 1)[0]
+            near = line[:45]  # дата должна стоять сразу после подписи, а не в следующем поле
             # значение — в пределах предложения (номер пункта «5.2.» и «г.» предложение не обрывают)
             sentence = re.split(r"\n|(?<=[а-яёa-z]{2})\.\s+(?=[А-ЯЁ])", window, maxsplit=1)[0]
             if re.search(_NEG, text[m.start(): m.end()] + sentence[:120], re.IGNORECASE):
@@ -350,12 +352,12 @@ def _find_rule(text: str, key: str, label: str, anchors: tuple[str, ...], value_
                     if len(value) >= 4 and not re.fullmatch(r"[\d\s.,]+", value) and ok(value):
                         return Finding(key, label, value, _context(text, m.start(), m.end() + len(value)))
                     continue
-                v = re.search(value_re, line if value_re is _DATE else sentence, re.IGNORECASE)
-                if not v and value_re is _DATE and _word_date(line):
-                    return Finding(key, label, _word_date(line), _context(text, m.start(), m.end() + 60))
+                v = re.search(value_re, near if value_re is _DATE else sentence, re.IGNORECASE)
+                if not v and value_re is _DATE and _word_date(near):
+                    return Finding(key, label, _word_date(near), _context(text, m.start(), m.end() + 60))
                 if not v:
                     if value_re is _DATE and blank is None:
-                        e = re.search(r"«\s*_*\s*»\s*([а-яё]+)\s+(\d{4})(?:[^\d\n|]{0,25}(\d{1,2}[:.]\d{2}))?", line, re.I)
+                        e = re.search(r"«\s*_*\s*»\s*([а-яё]+)\s+(\d{4})(?:[^\d\n|]{0,25}(\d{1,2}[:.]\d{2}))?", near, re.I)
                         if e:
                             blank = Finding(key, label, f"дата не заполнена («__» {e.group(1)} {e.group(2)}"
                                             + (f", {e.group(3)}" if e.group(3) else "") + ") — сверить на площадке",
