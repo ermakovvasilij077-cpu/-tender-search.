@@ -41,6 +41,7 @@ class SearchQuery:
     published_to: date | None = None
     only_active: bool = True  # только этап «Подача заявок»
     region_ids: list[str] = field(default_factory=list)
+    region_codes: list[str] = field(default_factory=list)  # ОКАТО, идут вместе с region_ids
     per_page: int = 50  # ЕИС допускает 10, 20, 50, 100
     sort_by_date: bool = True
 
@@ -68,7 +69,25 @@ class SearchQuery:
             params["publishDateTo"] = self.published_to.strftime("%d.%m.%Y")
         if self.region_ids:
             params["customerPlace"] = ",".join(self.region_ids)
+        if self.region_codes:
+            params["customerPlaceCodes"] = ",".join(self.region_codes)
         return params
+
+
+# Регионы заказчика: идентификаторы ЕИС (customerPlace) и коды ОКАТО (customerPlaceCodes).
+REGIONS: dict[str, tuple[str, list[tuple[str, str]]]] = {
+    "msk_mo": ("Москва и Московская область", [("5277335", "77000000000"), ("5277327", "50000000000")]),
+    "msk": ("Москва", [("5277335", "77000000000")]),
+    "mo": ("Московская область", [("5277327", "50000000000")]),
+}
+
+
+def region_preset(key: str) -> tuple[list[str], list[str]]:
+    """(идентификаторы ЕИС, коды ОКАТО) для готового набора регионов."""
+    if key not in REGIONS:
+        return [], []
+    pairs = REGIONS[key][1]
+    return [i for i, _ in pairs], [c for _, c in pairs]
 
 
 @dataclass

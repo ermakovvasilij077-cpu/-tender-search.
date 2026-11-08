@@ -22,10 +22,12 @@ def cmd_search(a: argparse.Namespace) -> int:
         with open(a.html, encoding="utf-8") as fh:
             tenders = search.parse_results(fh.read())
     else:
+        ids, codes = search.region_preset(a.area) if a.area else ([], [])
         q = search.SearchQuery(
+            region_codes=codes,
             text=a.query, price_from=a.price_from, price_to=a.price_to,
             published_from=a.date_from, published_to=a.date_to,
-            only_active=not a.all_stages, region_ids=a.region or [], per_page=a.per_page,
+            only_active=not a.all_stages, region_ids=(a.region or []) + ids, per_page=a.per_page,
         )
         tenders = list(search.search(q, max_pages=a.pages, delay=a.delay))
     tenders = search.filter_tenders(tenders, a.include or [], a.exclude or [])
@@ -92,6 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--date-from", type=_date, help="ДД.ММ.ГГГГ")
     s.add_argument("--date-to", type=_date, help="ДД.ММ.ГГГГ")
     s.add_argument("--region", action="append", help="код региона ЕИС (можно несколько)")
+    s.add_argument("--area", choices=sorted(search.REGIONS), help="готовый регион: msk_mo — Москва и область, msk, mo")
     s.add_argument("--all-stages", action="store_true", help="не только «Подача заявок»")
     s.add_argument("--pages", type=int, default=1)
     s.add_argument("--per-page", type=int, default=50, choices=[10, 20, 50, 100])

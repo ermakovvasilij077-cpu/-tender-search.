@@ -62,3 +62,12 @@ def test_ca_bundle_includes_mincifry_certs():
     text = open(tls.ca_bundle(), encoding="ascii").read()
     root = (tls.CERTS_DIR / "russian_trusted_root_ca.pem").read_text(encoding="ascii").strip()
     assert root in text
+
+
+def test_region_preset_moscow_and_oblast():
+    from tender_search.search import region_preset
+    ids, codes = region_preset("msk_mo")
+    p = SearchQuery(text="сахар", region_ids=ids, region_codes=codes).to_params()
+    assert p["customerPlace"] == "5277335,5277327"
+    assert p["customerPlaceCodes"] == "77000000000,50000000000"
+    assert region_preset("") == ([], [])

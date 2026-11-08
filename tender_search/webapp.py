@@ -39,7 +39,10 @@ def api_search(data: dict) -> dict:
     if data.get("html"):
         tenders = search.parse_results(data["html"])
     else:
+        region_ids, region_codes = search.region_preset(data.get("region") or "")
         q = search.SearchQuery(
+            region_ids=region_ids,
+            region_codes=region_codes,
             text=data.get("query", ""),
             price_from=_num(data.get("price_from")),
             price_to=_num(data.get("price_to")),
@@ -306,6 +309,7 @@ details{margin-top:4px}summary{cursor:pointer;color:var(--muted);font-size:13px}
    <label>Размещено по<input type="date" name="date_to"></label>
    <label>Обязательные слова (через запятую)<input name="include"></label>
    <label>Исключить слова (через запятую)<input name="exclude"></label>
+   <label>Регион заказчика<select name="region"><option value="msk_mo" selected>Москва и область</option><option value="msk">Только Москва</option><option value="mo">Только Московская область</option><option value="">Вся Россия</option></select></label>
    <label>Страниц выдачи<select name="pages"><option>1</option><option>2</option><option>3</option><option>5</option></select></label>
    <label class="chk"><input type="checkbox" name="all_stages"> Все этапы, не только «Подача заявок»</label>
   </div>
