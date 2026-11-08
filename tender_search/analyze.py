@@ -160,7 +160,8 @@ _PCT = r"(\d{1,3}(?:[.,]\d+)?)\s*(?:\([^)]{0,40}\)\s*)?(?:%|процент)"
 _DAYS = r"(\d{1,3})\s*(?:\([а-яё\s-]*\))?\s*(рабоч\w*|календарн\w*)?\s*дн"
 _MONEY = (r"(\d{1,3}(?:[\s ]\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?)"
           r"\s*(?:\([^)]{0,120}\)\s*)?(?:руб|₽|р\.)")
-_DATE = r"(\d{2}\.\d{2}\.\d{4})(?:[^\d\n|]{0,25}(\d{1,2}[:.]\d{2}))?"
+_TIME = r"(\d{1,2}(?:[:.]|\s*ч\.?\s*)\d{2})"
+_DATE = r"(\d{2}\.\d{2}\.\d{4})(?:[^\d\n|]{0,25}" + _TIME + ")?"
 _REST = "REST"  # значение — остаток строки после якоря
 _NEG = r"не\s+(?:предусм|установл|требует|требуют|устанавлива|взима)"
 
@@ -230,7 +231,7 @@ RULES: list[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = [
      (r"обеспечени\w*\s+гарантийн",), (_PCT, _MONEY)),
     ("advance", "Аванс", (r"аванс",), (_PCT, _MONEY)),
     ("payment_term", "Срок оплаты",
-     (r"(?:оплат\w*|оплач\w*|расч[её]т\w*)[^.]{0,250}?(?:в\s+течение|не\s+позднее|в\s+срок\s+не\s+более)",), (_DAYS,)),
+     (r"(?:оплат[уаы]\b|оплачивает|оплачиваетс\w*|расч[её]ты?\b)[^.]{0,250}?(?:в\s+течение|не\s+позднее|в\s+срок\s+не\s+более)",), (_DAYS,)),
     ("delivery_term", "Срок поставки/выполнения",
      (r"(?:срок\w*\s+(?:поставк|выполнени|оказани)|поставк\w*[^.]{0,40}в\s+течение)",), (_DAYS,)),
     ("delivery_place", "Место поставки",
@@ -309,6 +310,7 @@ def _context(text: str, start: int, end: int, pad: int = 120) -> str:
 
 def _clean_rest(window: str) -> str:
     v = window.split("\n", 1)[0]
+    v = re.split(r"\s+(?:Место\s+нахождения|Почтовый\s+адрес|ИНН\b|Адрес\b|Описание\s+предмета|Контактн)", v, maxsplit=1)[0]
     v = re.sub(r"^[\s:—–\-|]+", "", v)
     v = v.split("|", 1)[0]
     return v.strip(" ;:,.")[:220]
@@ -316,14 +318,19 @@ def _clean_rest(window: str) -> str:
 
 _MONTHS = {m: i for i, m in enumerate(("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
                                          "сентября", "октября", "ноября", "декабря"), 1)}
-_WORD_DATE = r"«\s*(\d{1,2})\s*»\s*([а-яё]+)\s+(\d{4})(?:[^\d\n|]{0,25}(\d{1,2}[:.]\d{2}))?"
+_WORD_DATE = r"«\s*(\d{1,2})\s*»\s*([а-яё]+)\s+(\d{4})(?:[^\d\n|]{0,25}" + _TIME + ")?"
+
+
+def _hhmm(t: str) -> str:
+    h, m = re.findall(r"\d+", t)[:2]
+    return f"{int(h):02d}:{m}"
 
 
 def _word_date(line: str) -> str | None:
     w = re.search(_WORD_DATE, line, re.I)
     if w and w.group(2).lower() in _MONTHS:
         return (f"{int(w.group(1)):02d}.{_MONTHS[w.group(2).lower()]:02d}.{w.group(3)}"
-                + (f" {w.group(4).replace('.', ':')}" if w.group(4) else ""))
+                + (f" {_hhmm(w.group(4))}" if w.group(4) else ""))
     return None
 
 
@@ -349,6 +356,8 @@ def _find_rule(text: str, key: str, label: str, anchors: tuple[str, ...], value_
                 if value_re == _REST:
                     value = _clean_rest(window)
                     ok = _VALID.get(key, lambda v: True)
+                    if key == "subject":
+                        value = re.sub(r"^(?:на\s+)?поставку\b", "Поставка", value)
                     if len(value) >= 4 and not re.fullmatch(r"[\d\s.,]+", value) and ok(value):
                         return Finding(key, label, value, _context(text, m.start(), m.end() + len(value)))
                     continue
@@ -376,7 +385,7 @@ def _find_rule(text: str, key: str, label: str, anchors: tuple[str, ...], value_
                         num += int(kop.group(1)) / 100
                     value = f"{num:,.2f}".replace(",", " ").replace(".00", "").replace(".", ",") + " ₽"
                 elif value_re is _DATE:
-                    value = v.group(1) + (f" {v.group(2).replace('.', ':')}" if v.group(2) else "")
+                    value = v.group(1) + (f" {_hhmm(v.group(2))}" if v.group(2) else "")
                 else:
                     value = " ".join(g for g in v.groups() if g) if v.groups() else v.group(0)
                 return Finding(key, label, value, _context(text, m.start(), m.end() + v.end()))
