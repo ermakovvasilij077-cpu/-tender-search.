@@ -65,3 +65,15 @@ def test_profit_and_errors(server):
 def test_foreign_origin_rejected(server):
     code, _ = post(server + "/api/profit", {"nmc": 1}, origin="https://evil.example")
     assert code == 403
+
+
+def test_open_url_only_eis(monkeypatch):
+    import pytest
+    from tender_search import webapp
+    with pytest.raises(ValueError):
+        webapp.open_url("https://evil.example/")
+    opened = []
+    monkeypatch.setattr(webapp.sys if hasattr(webapp, "sys") else __import__("sys"), "platform", "linux")
+    monkeypatch.setattr(webapp.webbrowser, "open", opened.append)
+    assert webapp.open_url("https://zakupki.gov.ru/epz/x") == "default"
+    assert opened == ["https://zakupki.gov.ru/epz/x"]

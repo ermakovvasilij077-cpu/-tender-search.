@@ -87,7 +87,38 @@ def api_profit(data: dict) -> dict:
     return profit.calculate(profit.ProfitInput(**kwargs)).to_dict()
 
 
-ROUTES = {"/api/search": api_search, "/api/analyze": api_analyze, "/api/profit": api_profit}
+# Яндекс Браузер сам доверяет сертификату Минцифры, поэтому ЕИС открываем в нём.
+YANDEX_BUNDLE_IDS = ("ru.yandex.desktop.yandex-browser",)
+YANDEX_APP_NAMES = ("Yandex", "Yandex Browser", "Яндекс Браузер")
+
+
+def open_url(url: str) -> str:
+    """Открывает ссылку в Яндекс Браузере, если он есть, иначе в браузере по умолчанию."""
+    import subprocess
+    import sys
+
+    if not url.startswith(("https://zakupki.gov.ru/", "http://zakupki.gov.ru/")):
+        raise ValueError("Открываю только ссылки на zakupki.gov.ru")
+    if sys.platform == "darwin":
+        for flag, names in (("-b", YANDEX_BUNDLE_IDS), ("-a", YANDEX_APP_NAMES)):
+            for name in names:
+                if subprocess.run(["open", flag, name, url], capture_output=True).returncode == 0:
+                    return "yandex"
+    elif sys.platform == "win32":
+        import os
+        exe = Path(os.environ.get("LOCALAPPDATA", "")) / "Yandex/YandexBrowser/Application/browser.exe"
+        if exe.exists():
+            subprocess.Popen([str(exe), url])
+            return "yandex"
+    webbrowser.open(url)
+    return "default"
+
+
+def api_open(data: dict) -> dict:
+    return {"browser": open_url(str(data.get("url") or ""))}
+
+
+ROUTES = {"/api/open": api_open, "/api/search": api_search, "/api/analyze": api_analyze, "/api/profit": api_profit}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -375,6 +406,13 @@ $('#fp').onsubmit=e=>{e.preventDefault();const f=e.target;
    ['Доходность собственных средств',r.roi_pct.toFixed(2)+'% (вложено '+rub(r.own_funds)+')']]
   .map(([k,v])=>'<tr><td>'+k+'</td><td>'+v+'</td></tr>').join('')+'</table></div>';});};
 
+// ссылки на ЕИС открываем в Яндекс Браузере (он доверяет сертификату Минцифры)
+document.addEventListener('click',e=>{
+  const a=e.target.closest&&e.target.closest('a[href^="https://zakupki.gov.ru/"]');
+  if(!a)return;
+  e.preventDefault();
+  api('/api/open',{url:a.href}).catch(()=>window.open(a.href,'_blank'));
+});
 $('#quit').onclick=async()=>{try{await api('/api/quit',{})}catch(e){}
  document.body.innerHTML='<main><div class="card">Программа остановлена. Вкладку можно закрыть.</div></main>';};
 </script></body></html>
