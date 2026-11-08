@@ -64,7 +64,7 @@ def test_fruits_tender_like_passport():
     assert v["bid_security"] == "не требуется"
     assert v["delivery_place"].startswith("Московская обл")
     assert v["shelf_life"] == "50%"
-    assert [p.value for p in r.penalties] == ["10 % за каждый день", "10 % за каждый час"]
+    assert [p.value for p in r.penalties] == ["10 % за каждый день (п. 5.2)", "10 % за каждый час (п. 5.3)"]
     assert {c["name"]: c["weight"] for c in r.criteria}["Цена"] == 30
     assert len(r.items) == 2
     msgs = " | ".join(x.message for x in r.risks)
@@ -89,3 +89,23 @@ def test_xlsx_and_zip(tmp_path):
     text, files = read_files([z])
     assert "| Ананас свежий | кг | 6000 |" in text
     assert [f["name"] for f in files] == ["НМЦ.xlsx"]
+
+
+def test_real_document_snippets():
+    r = analyze_text((FIX / "doc_real_snippets.txt").read_text(encoding="utf-8"))
+    v = {f.key: f.value for f in r.findings}
+    assert v["subject"] == "Поставка продуктов питания"
+    assert v["customer"].startswith("Федеральное государственное бюджетное")
+    assert v["platform"] == "Росэлторг"
+    assert v["bid_deadline"] == "23.11.2026 08:00"
+    assert v["nmc"] == "45 014 758,80 ₽"
+    assert v["delivery_place"].startswith("Российская Федерация, Московская область")
+    assert v["payment_term"] == "7 раб. дн."
+    assert v["delivery_term"] == "1 раб. дн."
+    assert "contract_period" not in v
+    assert {c["name"]: c["weight"] for c in r.criteria} == {
+        "Цена": 30, "Качество": 20, "Опыт": 20, "Деловая репутация": 10, "Финансовая устойчивость": 20}
+    assert [p.value for p in r.penalties] == ["10 % (п. 5.13)"]
+    assert len(r.items) == 1
+    msgs = " | ".join(x.message for x in r.risks)
+    assert "Объём не гарантирован" in msgs and "рынку" in msgs

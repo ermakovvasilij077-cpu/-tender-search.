@@ -157,10 +157,10 @@ def expand_files(paths: list[str | Path], workdir: Path | None = None) -> list[P
 # ---------------------------------------------------------------- правила поиска
 
 _PCT = r"(\d{1,3}(?:[.,]\d+)?)\s*(?:\([^)]{0,40}\)\s*)?(?:%|процент)"
-_DAYS = r"(\d{1,3})\s*\(?[а-яё\s-]*\)?\s*(рабоч\w*|календарн\w*)?\s*дн"
+_DAYS = r"(\d{1,3})\s*(?:\([а-яё\s-]*\))?\s*(рабоч\w*|календарн\w*)?\s*дн"
 _MONEY = (r"(\d{1,3}(?:[\s ]\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?)"
           r"\s*(?:\([^)]{0,120}\)\s*)?(?:руб|₽|р\.)")
-_DATE = r"(\d{2}\.\d{2}\.\d{4})(?:[^\d\n]{0,20}(\d{1,2}[:.]\d{2}))?"
+_DATE = r"(\d{2}\.\d{2}\.\d{4})(?:[^\d\n|]{0,25}(\d{1,2}[:.]\d{2}))?"
 _REST = "REST"  # значение — остаток строки после якоря
 _NEG = r"не\s+(?:предусм|установл|требует|требуют|устанавлива|взима)"
 
@@ -208,36 +208,49 @@ class AnalysisReport:
         }
 
 
-# (ключ, подпись, регулярка «якоря», регулярки значения рядом с якорем по порядку)
-RULES: list[tuple[str, str, str, tuple[str, ...]]] = [
+# (ключ, подпись, якоря по приоритету, регулярки значения по порядку)
+RULES: list[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = [
     ("subject", "Предмет закупки",
-     r"(?:предмет\w*\s+(?:договора|закупки)|наименование\s+(?:предмета\s+)?(?:закупки|лота))", (_REST,)),
-    ("customer", "Заказчик", r"(?:наименование\s+заказчика|(?:^|\n)\s*\|?\s*заказчик\b)", (_REST,)),
+     (r"наименование\s+предмета\s+(?:закупки|договора)\s*:?",
+      r"на\s+право\s+заключения\s+договора\s+(?:на\s+)?",
+      r"(?:^|\n)\|?\s*(?:предмет\s+(?:договора|закупки)|наименование\s+(?:закупки|лота))\s*[:|]"), (_REST,)),
+    ("customer", "Заказчик",
+     (r"наименование\s+заказчика\s*:?", r"(?:^|\n)\|\s*заказчик\s*\|", r"полное\s+наименование\s*:?"), (_REST,)),
     ("nmc", "Начальная (максимальная) цена",
-     r"(?:начальн\w*\s*\(?\s*максимальн\w*\s*\)?\s*цен\w*|\bНМЦ[ДК]?\b)", (_MONEY,)),
+     (r"начальн\w*\s*\(?\s*максимальн\w*\s*\)?\s*цен\w*", r"\bНМЦ[ДК]?\b"), (_MONEY,)),
     ("bid_deadline", "Окончание подачи заявок",
-     r"(?:окончани\w*|последн\w*\s+д\w+)[^.\n]{0,60}?подач\w*[^.\n]{0,25}?заяв", (_DATE,)),
+     (r"(?:окончани\w*|последн\w*\s+д\w+)[^.\n]{0,60}?подач\w*[^.\n]{0,25}?заяв\w*(?:[^:\n|]{0,60}:)?",), (_DATE,)),
     ("summary_date", "Рассмотрение / подведение итогов",
-     r"(?:подведени\w*\s+итог|рассмотрени\w*\s+(?:и\s+оценк\w*\s+)?(?:вторых\s+частей\s+)?заяв)", (_DATE,)),
-    ("bid_security", "Обеспечение заявки", r"обеспечени\w*\s+заявк", (_PCT, _MONEY)),
+     (r"(?:подведени\w*\s+итог|рассмотрени\w*\s+(?:и\s+оценк\w*\s+)?(?:вторых\s+частей\s+)?заяв)",), (_DATE,)),
+    ("bid_security", "Обеспечение заявки", (r"обеспечени\w*\s+заявк",), (_PCT, _MONEY)),
     ("contract_security", "Обеспечение исполнения договора",
-     r"обеспечени\w*\s+исполнени\w*\s+(?:договор|контракт)", (_PCT, _MONEY)),
+     (r"обеспечени\w*\s+исполнени\w*\s+(?:договор|контракт)",), (_PCT, _MONEY)),
     ("warranty_security", "Обеспечение гарантийных обязательств",
-     r"обеспечени\w*\s+гарантийн", (_PCT, _MONEY)),
-    ("advance", "Аванс", r"аванс", (_PCT, _MONEY)),
+     (r"обеспечени\w*\s+гарантийн",), (_PCT, _MONEY)),
+    ("advance", "Аванс", (r"аванс",), (_PCT, _MONEY)),
     ("payment_term", "Срок оплаты",
-     r"(?:оплат\w*|расч[её]т\w*)[^.]{0,80}?(?:в\s+течение|не\s+позднее|в\s+срок\s+не\s+более)", (_DAYS,)),
+     (r"(?:оплат\w*|оплач\w*|расч[её]т\w*)[^.]{0,250}?(?:в\s+течение|не\s+позднее|в\s+срок\s+не\s+более)",), (_DAYS,)),
     ("delivery_term", "Срок поставки/выполнения",
-     r"(?:срок\w*\s+(?:поставк|выполнени|оказани)|поставк\w*[^.]{0,40}в\s+течение)", (_DAYS,)),
+     (r"(?:срок\w*\s+(?:поставк|выполнени|оказани)|поставк\w*[^.]{0,40}в\s+течение)",), (_DAYS,)),
     ("delivery_place", "Место поставки",
-     r"мест\w*\s+(?:поставк\w*|доставк\w*|выполнени\w*\s+работ|оказани\w*\s+услуг)(?:\s+(?:товар\w*|продукци\w*))?",
+     (r"мест\w*\s+поставки\s*\(адрес\)\s*:?", r"адрес\s+(?:места\s+)?(?:поставки|доставки)\s*:?",
+      r"мест\w*\s+(?:поставк\w*|доставк\w*|выполнени\w*\s+работ|оказани\w*\s+услуг)(?:\s+(?:товар\w*|продукци\w*))?"),
      (_REST,)),
     ("contract_period", "Срок действия договора",
-     r"срок\w*\s+(?:действия|исполнения)\s+договора", (_REST,)),
-    ("warranty", "Гарантийный срок", r"гарантийн\w*\s+срок",
-     (r"(\d{1,3})\s*\(?[а-яё\s-]*\)?\s*(месяц\w*|мес\.|год\w*|лет)",)),
-    ("shelf_life", "Остаточный срок годности", r"остаточн\w*\s+срок\w*\s+годност", (_PCT,)),
+     (r"срок\w*\s+(?:действия|исполнения)\s+договора",), (_REST,)),
+    ("warranty", "Гарантийный срок", (r"гарантийн\w*\s+срок",),
+     (r"(\d{1,3})\s*(?:\([а-яё\s-]*\))?\s*(месяц\w*|мес\.|год\w*|лет)",)),
+    ("shelf_life", "Остаточный срок годности", (r"остаточн\w*\s+срок\w*\s+годност",), (_PCT,)),
 ]
+
+# проверка «похоже ли на значение» для полей-строк
+_VALID = {
+    "subject": lambda v: len(v) >= 6 and not v.startswith(("«", '"', "в ", "и ", "до ")) and "поставщик товара" not in v.lower(),
+    "customer": lambda v: re.search(r"(?:ООО|АО|ПАО|ГБУ|ФГБУ|МУП|ГУП|ФГУП|учреждени|обществ|компани|предприяти|«)", v, re.I) is not None,
+    "delivery_place": lambda v: re.search(r"(?:\d|обл|г\.|город|ул\.|улиц|район|край|респ|округ|аэропорт|поселок|посёлок|склад)", v, re.I) is not None
+    and not re.match(r"(?:выполнени|оказани|работ|услуг)", v, re.I),
+    "contract_period": lambda v: re.search(r"\d{2}\.\d{2}\.\d{4}|\bдо\s|\d+\s*(?:\([^)]*\)\s*)?(?:месяц|год|лет|дн|календарн)", v, re.I) is not None,
+}
 
 PROCEDURES = [
     ("конкурс", r"конкурс\w*\s+в\s+электронной\s+форме|электронн\w*\s+конкурс|открыт\w*\s+конкурс"),
@@ -246,6 +259,9 @@ PROCEDURES = [
     ("запрос предложений", r"запрос\w*\s+предложений"),
     ("закупка у единственного поставщика", r"единственн\w*\s+поставщик"),
 ]
+PLATFORM_DOMAINS = {"roseltorg": "Росэлторг", "rts-tender": "РТС-тендер", "sberbank-ast": "Сбербанк-АСТ",
+                    "etpgpb": "ЭТП ГПБ", "fabrikant": "Фабрикант", "b2b-center": "B2B-Center", "tektorg": "ТЭК-Торг",
+                    "otc.ru": "OTC.ru", "tender.pro": "Tender.Pro", "lot-online": "РАД", "zakazrf": "ZakazRF"}
 PLATFORMS = (r"(Росэлторг|РТС-тендер|Сбербанк-АСТ|ЭТП\s+ГПБ|Фабрикант|B2B-Center|ТЭК-Торг|"
              r"ЕЭТП|OTC\.ru|ТендерПро|Tender\.Pro|lot-online|РАД|ZakazRF|АГЗ\s+РТ|Электронная\s+торговая\s+площадка\s+[«\"][^»\"]{3,40}[»\"])")
 
@@ -295,39 +311,57 @@ def _clean_rest(window: str) -> str:
     return v.strip(" ;:,.")[:220]
 
 
-def _find_rule(text: str, key: str, label: str, anchor: str, value_res: tuple[str, ...]) -> Finding | None:
+def _find_rule(text: str, key: str, label: str, anchors: tuple[str, ...], value_res: tuple[str, ...]) -> Finding | None:
     negated: Finding | None = None
-    for m in re.finditer(anchor, text, re.IGNORECASE):
-        window = text[m.end(): m.end() + 300]
-        # значение ищем в пределах той же строки/предложения (в таблице — до конца строки)
-        sentence = re.split(r"\n|(?<!\d)\.\s", window, maxsplit=1)[0]
-        if re.search(_NEG, text[m.start(): m.end()] + sentence[:120], re.IGNORECASE):
-            if negated is None and key in ("bid_security", "contract_security", "warranty_security", "advance"):
-                negated = Finding(key, label, "не требуется", _context(text, m.start(), m.end() + 120))
-            continue
-        for value_re in value_res:
-            if value_re == _REST:
-                value = _clean_rest(window)
-                if len(value) >= 4 and not re.fullmatch(r"[\d\s.,]+", value):
-                    return Finding(key, label, value, _context(text, m.start(), m.end() + len(value)))
+    blank: Finding | None = None
+    for anchor in anchors:
+        matches = list(re.finditer(anchor, text, re.IGNORECASE))
+        # строки информационной карты (таблицы) надёжнее общих фраз
+        matches.sort(key=lambda m: 0 if text.rfind("\n", 0, m.start()) + 1 < len(text)
+                     and text[text.rfind("\n", 0, m.start()) + 1:m.start()].lstrip().startswith("|") else 1)
+        for m in matches:
+            window = text[m.end(): m.end() + 300]
+            line = window.split("\n", 1)[0]
+            # значение — в пределах предложения (номер пункта «5.2.» и «г.» предложение не обрывают)
+            sentence = re.split(r"\n|(?<=[а-яёa-z]{2})\.\s+(?=[А-ЯЁ])", window, maxsplit=1)[0]
+            if re.search(_NEG, text[m.start(): m.end()] + sentence[:120], re.IGNORECASE):
+                if negated is None and key in ("bid_security", "contract_security", "warranty_security", "advance"):
+                    negated = Finding(key, label, "не требуется", _context(text, m.start(), m.end() + 120))
                 continue
-            v = re.search(value_re, sentence, re.IGNORECASE)
-            if not v:
-                continue
-            if value_re is _DAYS:
-                kind = v.group(2) or ""
-                value = f"{v.group(1)} {'раб.' if kind.startswith('раб') else 'кал.' if kind else ''} дн.".replace("  ", " ")
-            elif value_re is _PCT:
-                value = v.group(1).replace(",", ".") + "%"
-            elif value_re is _MONEY:
-                num = float(re.sub(r"[\s ]", "", v.group(1)).replace(",", "."))
-                value = f"{num:,.2f}".replace(",", " ").replace(".00", "") + " ₽"
-            elif value_re is _DATE:
-                value = v.group(1) + (f" {v.group(2).replace('.', ':')}" if v.group(2) else "")
-            else:
-                value = " ".join(g for g in v.groups() if g) if v.groups() else v.group(0)
-            return Finding(key, label, value, _context(text, m.start(), m.end() + v.end()))
-    return negated
+            for value_re in value_res:
+                if value_re == _REST:
+                    value = _clean_rest(window)
+                    ok = _VALID.get(key, lambda v: True)
+                    if len(value) >= 4 and not re.fullmatch(r"[\d\s.,]+", value) and ok(value):
+                        return Finding(key, label, value, _context(text, m.start(), m.end() + len(value)))
+                    continue
+                v = re.search(value_re, line if value_re is _DATE else sentence, re.IGNORECASE)
+                if not v:
+                    if value_re is _DATE and blank is None:
+                        e = re.search(r"«\s*_*\s*»\s*([а-яё]+)\s+(\d{4})(?:[^\d\n|]{0,25}(\d{1,2}[:.]\d{2}))?", line, re.I)
+                        if e:
+                            blank = Finding(key, label, f"дата не заполнена («__» {e.group(1)} {e.group(2)}"
+                                            + (f", {e.group(3)}" if e.group(3) else "") + ") — сверить на площадке",
+                                            _context(text, m.start(), m.end() + e.end()))
+                    continue
+                tail = sentence[v.end(): v.end() + 20]
+                if value_re is _DAYS:
+                    kind = v.group(2) or ""
+                    value = f"{v.group(1)} {'раб.' if kind.startswith('раб') else 'кал.' if kind else ''} дн.".replace("  ", " ")
+                elif value_re is _PCT:
+                    value = v.group(1).replace(",", ".") + "%"
+                elif value_re is _MONEY:
+                    num = float(re.sub(r"[\s ]", "", v.group(1)).replace(",", "."))
+                    kop = re.match(r"\w*\.?\s*(\d{2})\s*коп", tail)
+                    if kop and num == int(num):
+                        num += int(kop.group(1)) / 100
+                    value = f"{num:,.2f}".replace(",", " ").replace(".00", "").replace(".", ",") + " ₽"
+                elif value_re is _DATE:
+                    value = v.group(1) + (f" {v.group(2).replace('.', ':')}" if v.group(2) else "")
+                else:
+                    value = " ".join(g for g in v.groups() if g) if v.groups() else v.group(0)
+                return Finding(key, label, value, _context(text, m.start(), m.end() + v.end()))
+    return negated or blank
 
 
 def _num(value: str) -> float | None:
@@ -336,68 +370,89 @@ def _num(value: str) -> float | None:
 
 
 def _sentences(text: str):
-    for m in re.finditer(r"[^.\n]*(?:\.(?!\d)|\n|$)", text):
-        s = m.group(0).strip()
-        if s:
-            yield s
+    """Предложения с номером пункта строки (п. 5.13), если он есть."""
+    for line in text.splitlines():
+        cl = re.match(r"\s*\|?\s*(\d{1,2}(?:\.\d{1,3}){1,3})\.?\s", line)
+        clause = cl.group(1) if cl else ""
+        for s in re.split(r"(?<=[а-яёa-z)»]{2}[.;])\s+(?=[А-ЯЁ\d])", line):
+            s = s.strip(" |")
+            if s:
+                yield clause, s
 
 
-def find_penalties(text: str, limit: int = 6) -> list[Finding]:
-    """Все санкции поставщика (пени/штрафы), кроме условий банковской гарантии."""
+_NOT_SUPPLIER_PENALTY = re.compile(
+    r"гарант|недоимк|задолженност|по\s+налогам|(?:от|с)\s+(?:покупател|заказчик)\w*|"
+    r"(?:покупател|заказчик)\w*\s+(?:уплачивает|выплачивает|несет|несёт|обязан\w*\s+уплатить)", re.I)
+
+
+def find_penalties(text: str, limit: int = 10) -> list[Finding]:
+    """Санкции к поставщику (пени/штрафы); условия гарантий и санкции заказчика отброшены."""
     out: list[Finding] = []
     seen: set[str] = set()
-    for s in _sentences(text):
+    for clause, s in _sentences(text):
         if not re.search(r"(?:пен[ияейю]|штраф|неустойк)", s, re.IGNORECASE):
             continue
-        if re.search(r"банковск|гарант\w*\s+обязан|заказчик\w*\s+(?:уплачивает|несет|выплачивает)", s, re.IGNORECASE):
+        if _NOT_SUPPLIER_PENALTY.search(s):
             continue
         v = re.search(_PCT, s, re.IGNORECASE) or re.search(_MONEY, s, re.IGNORECASE)
         if not v:
             continue
-        val = v.group(0).strip()
+        val = re.sub(r"\s*\([^)]*\)\s*", " ", v.group(0)).strip()
         per = re.search(r"за\s+каждый\s+(день|час|календарный\s+день|рабочий\s+день|случай)", s, re.IGNORECASE)
         value = val + (f" за каждый {per.group(1)}" if per else "")
-        if value in seen:
+        if (value, clause) in seen:
             continue
-        seen.add(value)
-        out.append(Finding("penalty", "Санкция", value, " ".join(s.split())[:300]))
+        seen.add((value, clause))
+        out.append(Finding("penalty", "Санкция", value + (f" (п. {clause})" if clause else ""),
+                           " ".join(s.split())[:300]))
         if len(out) >= limit:
             break
     return out
 
 
 def find_criteria(text: str) -> list[dict]:
-    """Критерии оценки с весами (значимостью) в процентах."""
-    found: dict[str, float] = {}
-    for line in text.splitlines():
-        low = line.lower()
-        if "%" not in line or not any(w in low for w in ("критери", "значимост", "|", "балл")):
-            continue
+    """Критерии оценки с весами: ищем в окрестности слов «критерии оценки», выбираем набор с суммой ≈100."""
+    best: dict[str, float] = {}
+    for m in re.finditer(r"критери\w*\s+оценки|значимост\w*\s+критери", text, re.IGNORECASE):
+        block = text[m.start(): m.start() + 3000]
+        found: dict[str, float] = {}
         for name, pat in CRITERIA:
-            m = re.search(pat + r"[^%\n]{0,80}?(\d{1,3}(?:[.,]\d+)?)\s*%", line, re.IGNORECASE)
-            if m and name not in found:
-                pct = float(m.group(1).replace(",", "."))
-                if 0 < pct <= 100:
-                    found[name] = pct
-    if sum(found.values()) > 100.5:  # не похоже на таблицу весов
+            c = re.search(pat + r"[^\d\n]{0,120}?(\d{1,3})(?![\d.,])\s*(?:%|процент\w*)?", block, re.IGNORECASE)
+            if c and 0 < float(c.group(1)) <= 100:
+                found[name] = float(c.group(1))
+        total = sum(found.values())
+        if total <= 100.5 and (abs(total - 100) < abs(sum(best.values()) - 100)):
+            best = found
+            if abs(total - 100) < 0.5:
+                break
+    if len(best) < 2:
         return []
-    return [{"name": k, "weight": v} for k, v in found.items()]
+    return [{"name": k, "weight": v} for k, v in best.items()]
 
 
-def find_items(text: str, limit: int = 40) -> list[str]:
-    """Строки таблиц со спецификацией: есть единица измерения и количество."""
+def find_items(text: str, limit: int = 60) -> list[str]:
+    """Строки таблиц со спецификацией (ед. измерения + количество), без дублей по названию."""
     rows: list[str] = []
+    names: set[str] = set()
     for line in text.splitlines():
         if not line.startswith("|"):
             continue
         cells = [c.strip() for c in line.strip("|").split("|")]
-        if len(cells) < 3 or not re.search(r"[А-Яа-яЁё]{3,}", line):
+        if len(cells) < 3 or max(len(c) for c in cells) > 600:
             continue
-        if re.search(r"\|\s*" + _UNIT + r"\s*\|", line, re.IGNORECASE) or re.search(
-                r"\d\s*" + _UNIT + r"(?:\s|\||$)", line, re.IGNORECASE):
-            short = " | ".join(c[:80] for c in cells if c)
-            if short not in rows:
-                rows.append(short)
+        if not (re.search(r"\|\s*" + _UNIT + r"\s*\|", line, re.IGNORECASE)
+                or re.search(r"\d\s*" + _UNIT + r"(?:\s|\||$)", line, re.IGNORECASE)):
+            continue
+        name = next((c for c in cells if re.search(r"[А-Яа-яЁё]{3,}", c)), "")
+        if not name or re.match(r"(?:основные\s+параметры|наименование|итого|всего)", name, re.I):
+            continue
+        key = re.sub(r"\([^)]*\)", "", name).lower()
+        key = re.sub(r"[^а-яёa-z ]", "", key).split()
+        key = " ".join(w[:4] for w in key[:2])
+        if key in names:
+            continue
+        names.add(key)
+        rows.append(" | ".join(c[:80] for c in cells if c))
         if len(rows) >= limit:
             break
     return rows
@@ -405,7 +460,7 @@ def find_items(text: str, limit: int = 40) -> list[str]:
 
 def find_requirements(text: str, limit: int = 8) -> list[str]:
     out: list[str] = []
-    for s in _sentences(text):
+    for _, s in _sentences(text):
         if re.search(r"участник\w*\s+(?:закупки\s+)?(?:должен|должны|обязан)|требовани\w*\s+к\s+участник", s, re.IGNORECASE):
             s = " ".join(s.split())
             if 25 < len(s) and s[:300] not in out:
@@ -426,7 +481,9 @@ def assess_risks(report: AnalysisReport, text: str, today=None) -> list[Risk]:
         return _num(f.value) if f and f.value.endswith("%") else None
 
     dl = report.get("bid_deadline")
-    if dl:
+    if dl and dl.value.startswith("дата не заполнена"):
+        risks.append(Risk("средний", "Дата окончания подачи в документах не заполнена — смотрите карточку на площадке/ЕИС"))
+    elif dl:
         try:
             d = datetime.strptime(dl.value[:10], "%d.%m.%Y").date()
             left = (d - today).days
@@ -477,13 +534,18 @@ def assess_risks(report: AnalysisReport, text: str, today=None) -> list[Risk]:
             risks.append(Risk("средний", f"Высокий штраф: {p.value}"))
 
     if re.search(r"(?:минимальн\w*\s+(?:объ[её]м|выборк|партии)[^.]{0,80}не\s+(?:гарантир|обязан))|"
-                 r"(?:не\s+обязан\w*\s+(?:выбрать|заказать|приобрести)[^.]{0,40}(?:весь|полн|максимальн))", low):
+                 r"(?:не\s+обязан\w*\s+(?:выбрать|заказать|приобрести)[^.]{0,40}(?:весь|полн|максимальн))|"
+                 r"не\s+гарантирует[^.]{0,80}(?:выборк|объ[её]м)|отсутствует\s+обязанност\w*\s+выбор", low):
         risks.append(Risk("высокий", "Объём не гарантирован: заказчик не обязан выбрать весь объём"))
     elif re.search(r"по\s+заявк\w+\s+заказчик|в\s+пределах\s+(?:цены|суммы)\s+договора|до\s+исчерпани", low):
         risks.append(Risk("средний", "Поставка по заявкам в пределах суммы — фактический объём может быть меньше плана"))
 
-    if re.search(r"(?:снижени\w*|пересмотр\w*)\s+цен[^.]{0,120}рыночн|рыночн\w*\s+цен[^.]{0,120}(?:снижени|пересмотр)", low):
+    if re.search(r"(?:снижени\w*|пересмотр\w*)\s+цен[^.]{0,120}рыночн|рыночн\w*\s+цен[^.]{0,120}(?:снижени|пересмотр)|"
+                 r"запрос\w*\s+цен\w*[^.]{0,80}рыночн|гибкост\w*\s+ценообразовани", low):
         risks.append(Risk("средний", "Заказчик может пересматривать цены по рынку в ходе договора"))
+    up = re.search(r"увеличени\w*[^.]{0,120}не\s+более\s+чем\s+на\s*(\d{1,2})\s*(?:\([^)]*\)\s*)?%", low)
+    if up:
+        risks.append(Risk("инфо", f"Заказчик может увеличить объём/цену договора до {up.group(1)}% — держите запас товара"))
     if re.search(r"удерж\w*[^.]{0,80}(?:неустойк|штраф|пен)", low):
         risks.append(Risk("инфо", "Санкции могут удерживаться из оплаты"))
     if report.keywords.get("несколько победителей") or re.search(r"распределени\w*[^.]{0,60}(?:объ[её]м|между\s+победител)", low):
@@ -518,6 +580,11 @@ def analyze_text(text: str, today=None) -> AnalysisReport:
     m = re.search(PLATFORMS, text)
     if m:
         report.findings.insert(1, Finding("platform", "Площадка", m.group(1), _context(text, m.start(), m.end())))
+    else:
+        d = re.search(r"(?:https?://)?(?:www\.)?(" + "|".join(map(re.escape, PLATFORM_DOMAINS)) + r")", text, re.I)
+        if d:
+            report.findings.insert(1, Finding("platform", "Площадка", PLATFORM_DOMAINS[d.group(1).lower()],
+                                              _context(text, d.start(), d.end())))
     for name, pattern in KEYWORDS.items():
         n = len(re.findall(pattern, text, re.IGNORECASE))
         if n:
