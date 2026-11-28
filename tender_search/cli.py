@@ -1,4 +1,4 @@
-"""Командная строка: python -m tender_search {search,analyze,profit} ..."""
+"""Командная строка: python -m tender_search {search,analyze,profit,price} ..."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import sys
 from dataclasses import fields
 from datetime import date
 
-from . import analyze, profit, search
+from . import analyze, pricelist, profit, search
 
 
 def _date(s: str) -> date:
@@ -68,6 +68,42 @@ def cmd_profit(a: argparse.Namespace) -> int:
         print()
     else:
         print(profit.format_result(res))
+    return 0
+
+
+def cmd_price(a: argparse.Namespace) -> int:
+    items = pricelist.load_price(a.file)
+    keywords = pricelist.make_keywords(items)
+    if a.words:
+        for k in keywords:
+            mark = "*" if k.broad else " "
+            print(f"{mark} {k.word} ({k.items})" + (f": {'; '.join(k.examples)}" if k.examples else ""))
+        print(f"Позиций: {len(items)}, слов: {len(keywords)} (* — общие слова)", file=sys.stderr)
+        return 0
+    chosen = set(a.word or pricelist.default_selection(keywords, top=a.top))
+    selected = [k for k in keywords if k.word in chosen]
+    selected += [pricelist.Keyword(word=w) for w in (a.word or []) if w not in {k.word for k in keywords}]
+    ids, codes = search.region_preset(a.area)
+    base = search.SearchQuery(region_ids=ids, region_codes=codes, price_from=a.price_from, price_to=a.price_to)
+    progress = lambda i, n, w, c: print(f"[{i}/{n}] {w}: {c}", file=sys.stderr)  # noqa: E731
+    matches = pricelist.search_by_price(selected, base, delay=a.delay, progress=progress, exclude=a.exclude or [])
+    if not a.all:
+        matches = [m for m in matches if m.matched]
+    if a.format == "csv":
+        cols = [f.name for f in fields(search.Tender)] + ["matched", "items", "found_by"]
+        w = csv.DictWriter(sys.stdout, fieldnames=cols, delimiter=";")
+        w.writeheader()
+        for m in matches:
+            d = m.to_dict()
+            d["matched"], d["found_by"] = ", ".join(d["matched"]), ", ".join(d["found_by"])
+            w.writerow(d)
+    else:
+        for m in matches:
+            t = m.tender
+            price = f"{t.price:,.2f}".replace(",", " ").replace(".", ",") + " ₽" if t.price is not None else "—"
+            print(f"№{t.number} | {price} | до {t.deadline or '—'}\n  {t.title}\n  совпало: {', '.join(m.matched) or '—'}"
+                  f"\n  {t.customer}\n  {t.url}\n")
+        print(f"Найдено: {len(matches)}", file=sys.stderr)
     return 0
 
 
@@ -130,6 +166,20 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--money-rate", dest="cost_of_money_pct", type=float, help="стоимость денег, %% годовых")
     pr.add_argument("--json", action="store_true")
     pr.set_defaults(func=cmd_profit)
+
+    pl = sub.add_parser("price", help="поиск закупок по своему прайсу (.xls, .xlsx, .csv)")
+    pl.add_argument("file")
+    pl.add_argument("--words", action="store_true", help="только показать слова для поиска")
+    pl.add_argument("--word", action="append", help="искать только по этим словам (можно несколько)")
+    pl.add_argument("--top", type=int, default=50, help="сколько самых частых товаров искать (по умолчанию 50)")
+    pl.add_argument("--area", choices=sorted(search.REGIONS), default="msk_mo")
+    pl.add_argument("--price-from", type=float)
+    pl.add_argument("--price-to", type=float)
+    pl.add_argument("--exclude", action="append", help="слово-исключение")
+    pl.add_argument("--delay", type=float, default=1.5)
+    pl.add_argument("--all", action="store_true", help="показать и закупки без совпадения в названии")
+    pl.add_argument("--format", choices=["text", "csv"], default="text")
+    pl.set_defaults(func=cmd_price)
 
     w = sub.add_parser("web", help="интерфейс в браузере")
     w.add_argument("--port", type=int, default=8765)

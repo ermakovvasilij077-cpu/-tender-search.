@@ -77,3 +77,19 @@ def test_open_url_only_eis(monkeypatch):
     monkeypatch.setattr(webapp.webbrowser, "open", opened.append)
     assert webapp.open_url("https://zakupki.gov.ru/epz/x") == "default"
     assert opened == ["https://zakupki.gov.ru/epz/x"]
+
+
+def test_price_load_state_rank(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(webapp, "_price_path", lambda: tmp_path / "price.json")
+    data = base64.b64encode((FIX / "price_sample.csv").read_bytes()).decode()
+    code, r = post(server + "/api/price_load", {"name": "прайс.csv", "data": data})
+    assert code == 200 and r["items"] == 15 and "овощи" in r["selected"]
+    code, r = post(server + "/api/price_state", {"selected": ["огурцы", "свёкла"], "added": ["свёкла"]})
+    assert r["selected"] == ["огурцы", "свёкла"] and any(k["word"] == "свёкла" for k in r["keywords"])
+    code, r = post(server + "/api/price_state", {})
+    assert r["selected"] == ["огурцы", "свёкла"]
+    tenders = [{"number": "1", "url": "u", "title": "Поставка канцтоваров", "found_by": ["огурцы"]},
+               {"number": "2", "url": "u", "title": "Поставка огурцов и свёклы", "found_by": ["огурцы"]}]
+    code, r = post(server + "/api/price_rank", {"tenders": tenders})
+    assert code == 200 and [t["number"] for t in r["tenders"]] == ["2", "1"]
+    assert {"огурцы", "свёкла"} <= set(r["tenders"][0]["matched"])
